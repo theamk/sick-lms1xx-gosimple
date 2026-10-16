@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SICK LMS1xx Scan View</title>
+  <style>
+    :root { color-scheme: light; --ink: #202522; --line: #d3dbd5; --accent: #22673d; }
+    * { box-sizing: border-box; }
+    body { margin: 0; color: var(--ink); background: #f7f9f7; font-family: "IBM Plex Mono", "DejaVu Sans Mono", monospace; letter-spacing: 0; }
+    header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 18px 24px; border-bottom: 1px solid var(--line); background: #fff; }
+    h1 { margin: 0; font-size: 18px; }
+    #status { color: var(--accent); font-size: 13px; }
+    main { padding: 20px 24px; }
+    pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.5; }
+    @media (max-width: 600px) { header, main { padding: 16px; } }
+  </style>
+</head>
+<body>
+  <header><h1>SICK LMS1xx</h1><span id="status" role="status">Connecting</span></header>
+  <main><pre id="scan">Waiting for scan data</pre></main>
+  <script>
+    const status = document.getElementById('status');
+    const output = document.getElementById('scan');
+    let stopped = false;
+    let socket;
+    let retry;
+
+    function connect() {
+      status.textContent = 'Connecting';
+      const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const connection = new WebSocket(`${protocol}//${location.host}/ws`);
+      socket = connection;
+      connection.addEventListener('open', () => {
+        status.textContent = 'Connected';
+        connection.send('scan');
+      });
+      connection.addEventListener('message', (event) => {
+        try {
+          const scan = JSON.parse(event.data);
+          output.textContent = JSON.stringify(scan, null, 2);
+          status.textContent = `Scan ${scan.Meta.ScanCounter}`;
+        } catch {
+          status.textContent = 'Invalid scan data';
+          connection.close();
+          return;
+        }
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            if (connection.readyState === WebSocket.OPEN) connection.send('scan');
+          });
+        });
+      });
+      connection.addEventListener('error', () => connection.close());
+      connection.addEventListener('close', () => {
+        if (stopped) return;
+        status.textContent = 'Disconnected';
+        retry = setTimeout(connect, 1000);
+      });
+    }
+
+    window.addEventListener('pagehide', () => {
+      stopped = true;
+      clearTimeout(retry);
+      if (socket) socket.close();
+    });
+    window.addEventListener('pageshow', () => {
+      if (stopped) {
+        stopped = false;
+        connect();
+      }
+    });
+    connect();
+  </script>
+</body>
+</html>
