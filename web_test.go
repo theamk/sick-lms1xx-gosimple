@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -149,23 +150,23 @@ func TestROIIndices(t *testing.T) {
 
 func TestLoadROI(t *testing.T) {
 	validPath := filepath.Join(t.TempDir(), "roi.json")
-	if err := os.WriteFile(validPath, []byte(`{"center_angle":90,"r0":0.5,"r1":2,"w":1}`), 0600); err != nil {
+	if err := os.WriteFile(validPath, []byte(`{"theta":90,"r0":0.5,"r1":2,"w":1}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	roi, err := loadROI(validPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if roi != (ROI{CenterAngle: 90, R0: 0.5, R1: 2, W: 1}) {
+	if roi != (ROI{Theta: 90, R0: 0.5, R1: 2, W: 1}) {
 		t.Fatalf("unexpected ROI: %+v", roi)
 	}
 	if _, err := loadROI(filepath.Join(t.TempDir(), "missing.json")); err == nil {
 		t.Fatal("accepted missing ROI configuration")
 	}
 	for _, content := range []string{
-		`{}`, `null`, `{"center_angle":0,"r0":0,"r1":2}`, `{"center_angle":0,"r0":-1,"r1":2,"w":1}`,
-		`{"center_angle":0,"r0":2,"r1":2,"w":1}`, `{"center_angle":0,"r0":0,"r1":2,"w":0}`,
-		`{"center_angle":0,"r0":0,"r1":2,"w":1,"unknown":1}`, `{"center_angle":0,"r0":0,"r1":2,"w":1} {}`,
+		`{}`, `null`, `{"theta":0,"r0":0,"r1":2}`, `{"theta":0,"r0":-1,"r1":2,"w":1}`,
+		`{"theta":0,"r0":2,"r1":2,"w":1}`, `{"theta":0,"r0":0,"r1":2,"w":0}`,
+		`{"theta":0,"r0":0,"r1":2,"w":1,"unknown":1}`, `{"theta":0,"r0":0,"r1":2,"w":1} {}`,
 	} {
 		path := filepath.Join(t.TempDir(), "roi.json")
 		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
@@ -178,7 +179,7 @@ func TestLoadROI(t *testing.T) {
 }
 
 func TestScanWebSocketROI(t *testing.T) {
-	roi := ROI{CenterAngle: 90, R0: 0.5, R1: 2, W: 1}
+	roi := ROI{Theta: 90, R0: 0.5, R1: 2, W: 1}
 	view := newScanView(roi)
 	server := httptest.NewServer(view.handler())
 	defer server.Close()
@@ -206,5 +207,121 @@ func TestScanWebSocketROI(t *testing.T) {
 		if message.ROI != roi || !reflect.DeepEqual(message.ROIIndices, want) || message.ScanData == nil || !reflect.DeepEqual(message.DIST1.Data, data) {
 			t.Fatalf("unexpected ROI WebSocket response: %+v", message)
 		}
+	}
+}
+
+func TestAdjustROI(t *testing.T) {
+	initial := ROI{Theta: 90, R0: 0.5, R1: 2, W: 1}
+	cases := []struct {
+		command string
+		want    ROI
+	}{
+		{"theta+", ROI{91, 0.5, 2, 1}},
+		{"theta-", ROI{89, 0.5, 2, 1}},
+		{"r0+", ROI{90, 0.55, 2, 1}},
+		{"r0-", ROI{90, 0.45, 2, 1}},
+		{"r1+", ROI{90, 0.5, 2.05, 1}},
+		{"r1-", ROI{90, 0.5, 1.95, 1}},
+		{"w+", ROI{90, 0.5, 2, 1.05}},
+		{"w-", ROI{90, 0.5, 2, 0.95}},
+	}
+	for _, test := range cases {
+		t.Run(test.command, func(t *testing.T) {
+			view := newScanView(initial)
+			if !view.adjustROI(test.command) || view.roi != test.want {
+				t.Fatalf("ROI = %+v, want %+v", view.roi, test.want)
+			}
+		})
+	}
+	for _, command := range []string{"r0-", "r0+", "r1-", "w-"} {
+		view := newScanView(ROI{Theta: 90, R0: 0, R1: 0.05, W: 0.05})
+		before := view.roi
+		if !view.adjustROI(command) || view.roi != before {
+			t.Errorf("invalid adjustment %q changed ROI to %+v", command, view.roi)
+		}
+	}
+	if newScanView(initial).adjustROI("theta=100") {
+		t.Fatal("accepted unknown ROI command")
+	}
+	for _, field := range []string{"theta", "r0", "r1", "w"} {
+		view := newScanView(initial)
+		for index := 0; index < 100; index++ {
+			view.adjustROI(field + "+")
+			view.adjustROI(field + "-")
+		}
+		if view.roi != initial {
+			t.Fatalf("round-trip %s adjustment drifted: %+v", field, view.roi)
+		}
+	}
+	view := newScanView(ROI{Theta: 0, R0: 0.15, R1: 1, W: 1})
+	for index := 0; index < 3; index++ {
+		view.adjustROI("r0-")
+	}
+	if view.roi.R0 != 0 {
+		t.Fatalf("expected zero inner radius after three decrements, got %v", view.roi.R0)
+	}
+}
+
+func TestScanWebSocketAdjustPendingROI(t *testing.T) {
+	view := newScanView(ROI{Theta: 0, R0: 0.5, R1: 2, W: 0.05})
+	view.publish(&ScanData{DIST1: ScanChannel{ScaleFactor: 1, StartAngleDegrees: 1.5, Data: []uint16{1000}}})
+	server := httptest.NewServer(view.handler())
+	defer server.Close()
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.WriteMessage(websocket.TextMessage, []byte("scan")); err != nil {
+		t.Fatal(err)
+	}
+	var initial scanMessage
+	if err := conn.ReadJSON(&initial); err != nil {
+		t.Fatal(err)
+	}
+	if len(initial.ROIIndices) != 0 {
+		t.Fatal("point unexpectedly in initial ROI")
+	}
+	for _, command := range []string{"scan", "theta+"} {
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(command)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var updated scanMessage
+	if err := conn.ReadJSON(&updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.ROI.Theta != 1 || !reflect.DeepEqual(updated.ROIIndices, []int{0}) {
+		t.Fatalf("ROI adjustment did not refresh pending scan and indices: %+v", updated)
+	}
+}
+
+func TestConcurrentROIUpdates(t *testing.T) {
+	view := newScanView(ROI{Theta: 90, R0: 0.5, R1: 2, W: 1})
+	scan := &ScanData{DIST1: ScanChannel{ScaleFactor: 1, AngularStepDegrees: 90, Data: []uint16{1000, 1000, 1000, 1000}}}
+	var workers sync.WaitGroup
+	workers.Add(2)
+	go func() {
+		defer workers.Done()
+		for index := 0; index < 100; index++ {
+			view.publish(scan)
+		}
+	}()
+	go func() {
+		defer workers.Done()
+		for index := 0; index < 100; index++ {
+			view.adjustROI("theta+")
+		}
+	}()
+	workers.Wait()
+	message, _, err := view.next(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if message.ROI.Theta != 190 || !reflect.DeepEqual(message.ROIIndices, message.ROI.indices(scan.DIST1)) {
+		t.Fatalf("inconsistent ROI update: %+v", message)
 	}
 }

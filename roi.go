@@ -9,10 +9,10 @@ import (
 )
 
 type ROI struct {
-	CenterAngle float64 `json:"center_angle"`
-	R0          float64 `json:"r0"`
-	R1          float64 `json:"r1"`
-	W           float64 `json:"w"`
+	Theta float64 `json:"theta"`
+	R0    float64 `json:"r0"`
+	R1    float64 `json:"r1"`
+	W     float64 `json:"w"`
 }
 
 func loadROI(path string) (ROI, error) {
@@ -22,10 +22,10 @@ func loadROI(path string) (ROI, error) {
 	}
 	defer file.Close()
 	var config struct {
-		CenterAngle *float64 `json:"center_angle"`
-		R0          *float64 `json:"r0"`
-		R1          *float64 `json:"r1"`
-		W           *float64 `json:"w"`
+		Theta *float64 `json:"theta"`
+		R0    *float64 `json:"r0"`
+		R1    *float64 `json:"r1"`
+		W     *float64 `json:"w"`
 	}
 	decoder := json.NewDecoder(file)
 	decoder.DisallowUnknownFields()
@@ -35,10 +35,10 @@ func loadROI(path string) (ROI, error) {
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
 		return ROI{}, fmt.Errorf("ROI configuration must contain exactly one JSON object")
 	}
-	if config.CenterAngle == nil || config.R0 == nil || config.R1 == nil || config.W == nil {
-		return ROI{}, fmt.Errorf("ROI configuration requires center_angle (degrees), r0, r1, and w (metres)")
+	if config.Theta == nil || config.R0 == nil || config.R1 == nil || config.W == nil {
+		return ROI{}, fmt.Errorf("ROI configuration requires theta (degrees), r0, r1, and w (metres)")
 	}
-	roi := ROI{CenterAngle: *config.CenterAngle, R0: *config.R0, R1: *config.R1, W: *config.W}
+	roi := ROI{Theta: *config.Theta, R0: *config.R0, R1: *config.R1, W: *config.W}
 	if roi.R0 < 0 || roi.R1 <= roi.R0 || roi.W <= 0 {
 		return ROI{}, fmt.Errorf("ROI requires 0 <= r0 < r1 and w > 0")
 	}
@@ -56,7 +56,7 @@ func (roi ROI) indices(channel ScanChannel) []int {
 			continue
 		}
 		angle := float64(channel.StartAngleDegrees) + float64(index)*float64(channel.AngularStepDegrees)
-		delta := (angle - math.Remainder(roi.CenterAngle, 360)) * math.Pi / 180
+		delta := (angle - math.Remainder(roi.Theta, 360)) * math.Pi / 180
 		along := metres * math.Cos(delta)
 		across := metres * math.Sin(delta)
 		const tolerance = 1e-9

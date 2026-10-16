@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	_ "embed"
+	"math"
 	"net/http"
 	"sync"
 	"time"
@@ -32,13 +33,53 @@ func newScanView(roi ROI) *scanView {
 }
 
 func (view *scanView) publish(scan *ScanData) {
-	message := &scanMessage{ScanData: scan, ROI: view.roi, ROIIndices: view.roi.indices(scan.DIST1)}
 	view.mu.Lock()
 	defer view.mu.Unlock()
-	view.latest = message
+	view.latest = &scanMessage{ScanData: scan, ROI: view.roi, ROIIndices: view.roi.indices(scan.DIST1)}
 	view.version++
 	close(view.changed)
 	view.changed = make(chan struct{})
+}
+
+func (view *scanView) adjustROI(command string) bool {
+	view.mu.Lock()
+	defer view.mu.Unlock()
+	roi := view.roi
+	shiftDistance := func(value, step float64) float64 {
+		return math.Round((value+step)*1e9) / 1e9
+	}
+	switch command {
+	case "theta+":
+		roi.Theta++
+	case "theta-":
+		roi.Theta--
+	case "r0+":
+		roi.R0 = shiftDistance(roi.R0, 0.05)
+	case "r0-":
+		roi.R0 = shiftDistance(roi.R0, -0.05)
+	case "r1+":
+		roi.R1 = shiftDistance(roi.R1, 0.05)
+	case "r1-":
+		roi.R1 = shiftDistance(roi.R1, -0.05)
+	case "w+":
+		roi.W = shiftDistance(roi.W, 0.05)
+	case "w-":
+		roi.W = shiftDistance(roi.W, -0.05)
+	default:
+		return false
+	}
+	if roi.R0 < 0 || roi.R1 <= roi.R0 || roi.W <= 0 {
+		return true
+	}
+	view.roi = roi
+	if view.latest != nil {
+		scan := view.latest.ScanData
+		view.latest = &scanMessage{ScanData: scan, ROI: roi, ROIIndices: roi.indices(scan.DIST1)}
+		view.version++
+		close(view.changed)
+		view.changed = make(chan struct{})
+	}
+	return true
 }
 
 func (view *scanView) next(ctx context.Context, after uint64) (*scanMessage, uint64, error) {
@@ -75,22 +116,46 @@ func (view *scanView) serveWebSocket(response http.ResponseWriter, request *http
 	}
 	defer conn.Close()
 	conn.SetReadLimit(64)
+	ctx, cancel := context.WithCancel(request.Context())
+	defer cancel()
+	requests := make(chan struct{}, 1)
+	go func() {
+		defer cancel()
+		for {
+			if err := conn.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
+				return
+			}
+			kind, message, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			if kind == websocket.TextMessage {
+				if string(message) == "scan" {
+					select {
+					case requests <- struct{}{}:
+						continue
+					case <-ctx.Done():
+						return
+					default:
+					}
+				} else if view.adjustROI(string(message)) {
+					continue
+				}
+			}
+			conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "expected scan or ROI adjustment"), time.Now().Add(time.Second))
+			return
+		}
+	}()
 	var version uint64
 	for {
-		if err := conn.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		select {
+		case <-ctx.Done():
 			return
+		case <-requests:
 		}
-		kind, message, err := conn.ReadMessage()
-		if err != nil {
-			return
-		}
-		if kind != websocket.TextMessage || string(message) != "scan" {
-			conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "expected scan request"), time.Now().Add(time.Second))
-			return
-		}
-		ctx, cancel := context.WithTimeout(request.Context(), 10*time.Second)
-		scan, nextVersion, err := view.next(ctx, version)
-		cancel()
+		waitCtx, stopWaiting := context.WithTimeout(ctx, 10*time.Second)
+		scan, nextVersion, err := view.next(waitCtx, version)
+		stopWaiting()
 		if err != nil {
 			return
 		}

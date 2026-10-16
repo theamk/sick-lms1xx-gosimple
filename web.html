@@ -15,11 +15,18 @@
     .controls { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; font-size: 12px; }
     .controls label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
     input[type="checkbox"] { margin: 0; accent-color: #087d67; }
+    .roi-controls { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; max-width: 640px; margin-top: 12px; }
+    .roi-control { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+    .roi-control output { grid-column: 1 / -1; font-size: 11px; overflow-wrap: anywhere; }
+    .roi-control button { min-width: 0; height: 30px; padding: 0 4px; border: 1px solid var(--line); border-radius: 3px; color: var(--ink); background: #f7f9f7; font: 11px "DejaVu Sans Mono", monospace; cursor: pointer; }
+    .roi-control button:hover:not(:disabled) { background: #e5eee8; border-color: var(--accent); }
+    .roi-control button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .roi-control button:disabled { opacity: 0.4; cursor: default; }
     #meta { margin: 10px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; line-height: 1.5; color: #52605a; }
     main { position: relative; min-width: 0; min-height: 0; }
     .channel { position: absolute; top: 14px; left: 20px; font-size: 12px; color: var(--accent); pointer-events: none; }
     canvas { display: block; width: 100%; height: 100%; }
-    @media (max-width: 600px) { header { padding: 12px; } .channel { left: 12px; top: 10px; } }
+    @media (max-width: 600px) { header { padding: 12px; } .channel { left: 12px; top: 10px; } .roi-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; } }
   </style>
 </head>
 <body>
@@ -27,6 +34,28 @@
     <div class="heading">
       <h1>SICK LMS1xx</h1>
       <div class="controls"><label><input id="roi-only" type="checkbox">ROI only</label><span id="status" role="status">Connecting</span></div>
+    </div>
+    <div class="roi-controls" aria-label="ROI adjustments">
+      <div class="roi-control">
+        <output id="roi-theta">theta: --</output>
+        <button type="button" data-command="theta-" title="Decrease theta by 1 degree" disabled>theta-</button>
+        <button type="button" data-command="theta+" title="Increase theta by 1 degree" disabled>theta+</button>
+      </div>
+      <div class="roi-control">
+        <output id="roi-r0">r0: --</output>
+        <button type="button" data-command="r0-" title="Decrease inner radius by 0.05 m" disabled>r0-</button>
+        <button type="button" data-command="r0+" title="Increase inner radius by 0.05 m" disabled>r0+</button>
+      </div>
+      <div class="roi-control">
+        <output id="roi-r1">r1: --</output>
+        <button type="button" data-command="r1-" title="Decrease outer radius by 0.05 m" disabled>r1-</button>
+        <button type="button" data-command="r1+" title="Increase outer radius by 0.05 m" disabled>r1+</button>
+      </div>
+      <div class="roi-control">
+        <output id="roi-w">w: --</output>
+        <button type="button" data-command="w-" title="Decrease width by 0.05 m" disabled>w-</button>
+        <button type="button" data-command="w+" title="Increase width by 0.05 m" disabled>w+</button>
+      </div>
     </div>
     <pre id="meta">{}</pre>
   </header>
@@ -41,6 +70,7 @@
     const context = canvas.getContext('2d');
     const roiOnly = document.getElementById('roi-only');
     const channelLabel = document.getElementById('channel-label');
+    const adjustmentButtons = Array.from(document.querySelectorAll('[data-command]'));
     let channel;
     let roi;
     let roiIndices = new Set();
@@ -48,9 +78,38 @@
     let socket;
     let retry;
 
+    function updateROIControls() {
+      const connected = socket && socket.readyState === WebSocket.OPEN && roi;
+      for (const button of adjustmentButtons) {
+        let disabled = !connected;
+        if (connected) {
+          const command = button.dataset.command;
+          if (command === 'r0-') disabled = roi.r0 < 0.05 - 1e-9;
+          if (command === 'r0+') disabled = roi.r0 + 0.05 >= roi.r1 - 1e-9;
+          if (command === 'r1-') disabled = roi.r1 - 0.05 <= roi.r0 + 1e-9;
+          if (command === 'w-') disabled = roi.w <= 0.05 + 1e-9;
+        }
+        button.disabled = disabled;
+      }
+      if (roi) {
+        document.getElementById('roi-theta').textContent = `theta: ${Number(roi.theta.toFixed(2))}\u00b0`;
+        for (const field of ['r0', 'r1', 'w']) {
+          document.getElementById(`roi-${field}`).textContent = `${field}: ${roi[field].toFixed(2)} m`;
+        }
+      }
+    }
+
+    for (const button of adjustmentButtons) {
+      button.addEventListener('click', () => {
+        if (socket && socket.readyState === WebSocket.OPEN && !button.disabled) {
+          socket.send(button.dataset.command);
+        }
+      });
+    }
+
     function roiCorners() {
       if (!roi) return [];
-      const radians = (roi.center_angle % 360) * Math.PI / 180;
+      const radians = (roi.theta % 360) * Math.PI / 180;
       const cosine = Math.cos(radians);
       const sine = Math.sin(radians);
       return [[roi.r0, -roi.w / 2], [roi.r1, -roi.w / 2], [roi.r1, roi.w / 2], [roi.r0, roi.w / 2]].map(([along, across]) => ({
@@ -169,6 +228,7 @@
       socket = connection;
       connection.addEventListener('open', () => {
         status.textContent = 'Connected';
+        updateROIControls();
         connection.send('scan');
       });
       connection.addEventListener('message', (event) => {
@@ -178,6 +238,7 @@
           channel = scan.DIST1;
           roi = scan.ROI;
           roiIndices = new Set(scan.ROIIndices);
+          updateROIControls();
           drawPolar();
           status.textContent = `Scan ${scan.Meta.ScanCounter}`;
         } catch {
@@ -193,6 +254,7 @@
       });
       connection.addEventListener('error', () => connection.close());
       connection.addEventListener('close', () => {
+        updateROIControls();
         if (stopped) return;
         status.textContent = 'Disconnected';
         retry = setTimeout(connect, 1000);
