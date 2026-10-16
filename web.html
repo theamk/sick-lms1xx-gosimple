@@ -7,24 +7,104 @@
   <style>
     :root { color-scheme: light; --ink: #202522; --line: #d3dbd5; --accent: #22673d; }
     * { box-sizing: border-box; }
-    body { margin: 0; color: var(--ink); background: #f7f9f7; font-family: "IBM Plex Mono", "DejaVu Sans Mono", monospace; letter-spacing: 0; }
-    header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 18px 24px; border-bottom: 1px solid var(--line); background: #fff; }
-    h1 { margin: 0; font-size: 18px; }
-    #status { color: var(--accent); font-size: 13px; }
-    main { padding: 20px 24px; }
-    pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.5; }
-    @media (max-width: 600px) { header, main { padding: 16px; } }
+    body { margin: 0; height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr); color: var(--ink); background: #f7f9f7; font-family: "IBM Plex Mono", "DejaVu Sans Mono", monospace; letter-spacing: 0; }
+    header { padding: 14px 20px; border-bottom: 1px solid var(--line); background: #fff; max-height: 40dvh; overflow: auto; }
+    .heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+    h1 { margin: 0; font-size: 16px; }
+    #status { color: var(--accent); font-size: 12px; }
+    #meta { margin: 10px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; line-height: 1.5; color: #52605a; }
+    main { position: relative; min-width: 0; min-height: 0; }
+    .channel { position: absolute; top: 14px; left: 20px; font-size: 12px; color: var(--accent); pointer-events: none; }
+    canvas { display: block; width: 100%; height: 100%; }
+    @media (max-width: 600px) { header { padding: 12px; } .channel { left: 12px; top: 10px; } }
   </style>
 </head>
 <body>
-  <header><h1>SICK LMS1xx</h1><span id="status" role="status">Connecting</span></header>
-  <main><pre id="scan">Waiting for scan data</pre></main>
+  <header>
+    <div class="heading"><h1>SICK LMS1xx</h1><span id="status" role="status">Connecting</span></div>
+    <pre id="meta">{}</pre>
+  </header>
+  <main>
+    <span class="channel">DIST1 / 10 m</span>
+    <canvas id="polar" role="img" aria-label="DIST1 polar scan with one-metre rings and thirty-degree spokes, maximum range ten metres"></canvas>
+  </main>
   <script>
     const status = document.getElementById('status');
-    const output = document.getElementById('scan');
+    const metadata = document.getElementById('meta');
+    const canvas = document.getElementById('polar');
+    const context = canvas.getContext('2d');
+    let channel;
     let stopped = false;
     let socket;
     let retry;
+
+    function drawPolar() {
+      const width = canvas.clientWidth;
+      const height = canvas.clientHeight;
+      const density = window.devicePixelRatio || 1;
+      const pixelWidth = Math.round(width * density);
+      const pixelHeight = Math.round(height * density);
+      if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+        canvas.width = pixelWidth;
+        canvas.height = pixelHeight;
+      }
+      context.setTransform(density, 0, 0, density, 0, 0);
+      context.fillStyle = '#f7f9f7';
+      context.fillRect(0, 0, width, height);
+      const centerX = width / 2;
+      const centerY = height / 2;
+      const radius = Math.min(width, height) / 2 - 34;
+      if (radius <= 0) return;
+      const pixelsPerMetre = radius / 10;
+      context.lineWidth = 1;
+      context.font = '11px "DejaVu Sans Mono", monospace';
+      context.textBaseline = 'middle';
+      for (let metres = 1; metres <= 10; metres++) {
+        context.beginPath();
+        context.arc(centerX, centerY, metres * pixelsPerMetre, 0, 2 * Math.PI);
+        context.strokeStyle = metres === 10 ? '#9aada5' : '#d7e0da';
+        context.stroke();
+        context.fillStyle = '#64756b';
+        context.textAlign = 'left';
+        context.fillText(`${metres} m`, centerX + 5, centerY - metres * pixelsPerMetre + 8);
+      }
+      for (let degrees = 0; degrees < 360; degrees += 30) {
+        const radians = degrees * Math.PI / 180;
+        context.beginPath();
+        context.moveTo(centerX, centerY);
+        context.lineTo(centerX + radius * Math.cos(radians), centerY - radius * Math.sin(radians));
+        context.strokeStyle = degrees % 90 === 0 ? '#b0bfb6' : '#d7e0da';
+        context.stroke();
+        context.fillStyle = '#64756b';
+        context.textAlign = 'center';
+        context.fillText(`${degrees}\u00b0`, centerX + (radius + 20) * Math.cos(radians), centerY - (radius + 20) * Math.sin(radians));
+      }
+      context.beginPath();
+      if (channel && Array.isArray(channel.Data)) {
+        for (let index = 0; index < channel.Data.length; index++) {
+          const raw = channel.Data[index];
+          if (raw < 16) continue;
+          const metres = (raw * channel.ScaleFactor + channel.ScaleOffset) / 1000;
+          if (!Number.isFinite(metres) || metres <= 0 || metres > 10) continue;
+          const radians = (channel.StartAngleDegrees + index * channel.AngularStepDegrees) * Math.PI / 180;
+          if (!Number.isFinite(radians)) continue;
+          const pointX = centerX + metres * pixelsPerMetre * Math.cos(radians);
+          const pointY = centerY - metres * pixelsPerMetre * Math.sin(radians);
+          context.moveTo(pointX + 1.8, pointY);
+          context.arc(pointX, pointY, 1.8, 0, 2 * Math.PI);
+        }
+      }
+      context.fillStyle = '#087d67';
+      context.fill();
+      context.beginPath();
+      context.arc(centerX, centerY, 3, 0, 2 * Math.PI);
+      context.fillStyle = '#c05b32';
+      context.fill();
+    }
+
+    new ResizeObserver(drawPolar).observe(canvas);
+    window.addEventListener('resize', drawPolar);
+    drawPolar();
 
     function connect() {
       status.textContent = 'Connecting';
@@ -38,7 +118,9 @@
       connection.addEventListener('message', (event) => {
         try {
           const scan = JSON.parse(event.data);
-          output.textContent = JSON.stringify(scan, null, 2);
+          metadata.textContent = JSON.stringify(scan.Meta);
+          channel = scan.DIST1;
+          drawPolar();
           status.textContent = `Scan ${scan.Meta.ScanCounter}`;
         } catch {
           status.textContent = 'Invalid scan data';
