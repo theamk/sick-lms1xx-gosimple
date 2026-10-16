@@ -12,6 +12,9 @@
     .heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
     h1 { margin: 0; font-size: 16px; }
     #status { color: var(--accent); font-size: 12px; }
+    .controls { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; font-size: 12px; }
+    .controls label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+    input[type="checkbox"] { margin: 0; accent-color: #087d67; }
     #meta { margin: 10px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; line-height: 1.5; color: #52605a; }
     main { position: relative; min-width: 0; min-height: 0; }
     .channel { position: absolute; top: 14px; left: 20px; font-size: 12px; color: var(--accent); pointer-events: none; }
@@ -21,11 +24,14 @@
 </head>
 <body>
   <header>
-    <div class="heading"><h1>SICK LMS1xx</h1><span id="status" role="status">Connecting</span></div>
+    <div class="heading">
+      <h1>SICK LMS1xx</h1>
+      <div class="controls"><label><input id="roi-only" type="checkbox">ROI only</label><span id="status" role="status">Connecting</span></div>
+    </div>
     <pre id="meta">{}</pre>
   </header>
   <main>
-    <span class="channel">DIST1 / 10 m</span>
+    <span class="channel" id="channel-label">DIST1 / 10 m</span>
     <canvas id="polar" role="img" aria-label="DIST1 polar scan with one-metre rings and thirty-degree spokes, maximum range ten metres"></canvas>
   </main>
   <script>
@@ -33,10 +39,25 @@
     const metadata = document.getElementById('meta');
     const canvas = document.getElementById('polar');
     const context = canvas.getContext('2d');
+    const roiOnly = document.getElementById('roi-only');
+    const channelLabel = document.getElementById('channel-label');
     let channel;
+    let roi;
+    let roiIndices = new Set();
     let stopped = false;
     let socket;
     let retry;
+
+    function roiCorners() {
+      if (!roi) return [];
+      const radians = (roi.center_angle % 360) * Math.PI / 180;
+      const cosine = Math.cos(radians);
+      const sine = Math.sin(radians);
+      return [[roi.r0, -roi.w / 2], [roi.r1, -roi.w / 2], [roi.r1, roi.w / 2], [roi.r0, roi.w / 2]].map(([along, across]) => ({
+        x: along * cosine - across * sine,
+        y: along * sine + across * cosine,
+      }));
+    }
 
     function drawPolar() {
       const width = canvas.clientWidth;
@@ -51,15 +72,30 @@
       context.setTransform(density, 0, 0, density, 0, 0);
       context.fillStyle = '#f7f9f7';
       context.fillRect(0, 0, width, height);
-      const centerX = width / 2;
-      const centerY = height / 2;
       const radius = Math.min(width, height) / 2 - 34;
       if (radius <= 0) return;
-      const pixelsPerMetre = radius / 10;
+      const corners = roiCorners();
+      const focused = roiOnly.checked && corners.length === 4;
+      let centerX = width / 2;
+      let centerY = height / 2;
+      let pixelsPerMetre = radius / 10;
+      let maxRange = 10;
+      if (focused) {
+        const minX = Math.min(0, ...corners.map(point => point.x));
+        const maxX = Math.max(0, ...corners.map(point => point.x));
+        const minY = Math.min(0, ...corners.map(point => point.y));
+        const maxY = Math.max(0, ...corners.map(point => point.y));
+        pixelsPerMetre = Math.min((width - 68) / Math.max(maxX - minX, 0.001), (height - 68) / Math.max(maxY - minY, 0.001));
+        centerX = (width - (maxX - minX) * pixelsPerMetre) / 2 - minX * pixelsPerMetre;
+        centerY = (height - (maxY - minY) * pixelsPerMetre) / 2 + maxY * pixelsPerMetre;
+        maxRange = Math.max(1, ...corners.map(point => Math.hypot(point.x, point.y)));
+      }
+      channelLabel.textContent = focused ? 'DIST1 / ROI' : 'DIST1 / 10 m';
       context.lineWidth = 1;
       context.font = '11px "DejaVu Sans Mono", monospace';
       context.textBaseline = 'middle';
-      for (let metres = 1; metres <= 10; metres++) {
+      const gridStep = Math.max(1, Math.ceil(maxRange / 100));
+      for (let metres = gridStep; metres <= Math.ceil(maxRange); metres += gridStep) {
         context.beginPath();
         context.arc(centerX, centerY, metres * pixelsPerMetre, 0, 2 * Math.PI);
         context.strokeStyle = metres === 10 ? '#9aada5' : '#d7e0da';
@@ -72,30 +108,49 @@
         const radians = degrees * Math.PI / 180;
         context.beginPath();
         context.moveTo(centerX, centerY);
-        context.lineTo(centerX + radius * Math.cos(radians), centerY - radius * Math.sin(radians));
+        context.lineTo(centerX + maxRange * pixelsPerMetre * Math.cos(radians), centerY - maxRange * pixelsPerMetre * Math.sin(radians));
         context.strokeStyle = degrees % 90 === 0 ? '#b0bfb6' : '#d7e0da';
         context.stroke();
         context.fillStyle = '#64756b';
         context.textAlign = 'center';
-        context.fillText(`${degrees}\u00b0`, centerX + (radius + 20) * Math.cos(radians), centerY - (radius + 20) * Math.sin(radians));
+        if (!focused) context.fillText(`${degrees}\u00b0`, centerX + (radius + 20) * Math.cos(radians), centerY - (radius + 20) * Math.sin(radians));
       }
-      context.beginPath();
+      if (corners.length === 4) {
+        context.beginPath();
+        corners.forEach((point, index) => {
+          const pointX = centerX + point.x * pixelsPerMetre;
+          const pointY = centerY - point.y * pixelsPerMetre;
+          if (index === 0) context.moveTo(pointX, pointY);
+          else context.lineTo(pointX, pointY);
+        });
+        context.closePath();
+        context.fillStyle = 'rgba(185, 65, 106, 0.035)';
+        context.fill();
+        context.strokeStyle = 'rgba(160, 65, 99, 0.42)';
+        context.setLineDash([5, 4]);
+        context.stroke();
+        context.setLineDash([]);
+      }
       if (channel && Array.isArray(channel.Data)) {
-        for (let index = 0; index < channel.Data.length; index++) {
-          const raw = channel.Data[index];
-          if (raw < 16) continue;
-          const metres = (raw * channel.ScaleFactor + channel.ScaleOffset) / 1000;
-          if (!Number.isFinite(metres) || metres <= 0 || metres > 10) continue;
-          const radians = (channel.StartAngleDegrees + index * channel.AngularStepDegrees) * Math.PI / 180;
-          if (!Number.isFinite(radians)) continue;
-          const pointX = centerX + metres * pixelsPerMetre * Math.cos(radians);
-          const pointY = centerY - metres * pixelsPerMetre * Math.sin(radians);
-          context.moveTo(pointX + 1.8, pointY);
-          context.arc(pointX, pointY, 1.8, 0, 2 * Math.PI);
+        for (const selected of [false, true]) {
+          context.beginPath();
+          for (let index = 0; index < channel.Data.length; index++) {
+            if (roiIndices.has(index) !== selected) continue;
+            const raw = channel.Data[index];
+            if (raw < 16) continue;
+            const metres = (raw * channel.ScaleFactor + channel.ScaleOffset) / 1000;
+            if (!Number.isFinite(metres) || metres <= 0 || (!focused && metres > 10)) continue;
+            const radians = (channel.StartAngleDegrees + index * channel.AngularStepDegrees) * Math.PI / 180;
+            if (!Number.isFinite(radians)) continue;
+            const pointX = centerX + metres * pixelsPerMetre * Math.cos(radians);
+            const pointY = centerY - metres * pixelsPerMetre * Math.sin(radians);
+            context.moveTo(pointX + 1.8, pointY);
+            context.arc(pointX, pointY, 1.8, 0, 2 * Math.PI);
+          }
+          context.fillStyle = selected ? '#ba315f' : '#087d67';
+          context.fill();
         }
       }
-      context.fillStyle = '#087d67';
-      context.fill();
       context.beginPath();
       context.arc(centerX, centerY, 3, 0, 2 * Math.PI);
       context.fillStyle = '#c05b32';
@@ -103,6 +158,7 @@
     }
 
     new ResizeObserver(drawPolar).observe(canvas);
+    roiOnly.addEventListener('change', drawPolar);
     window.addEventListener('resize', drawPolar);
     drawPolar();
 
@@ -120,6 +176,8 @@
           const scan = JSON.parse(event.data);
           metadata.textContent = JSON.stringify(scan.Meta);
           channel = scan.DIST1;
+          roi = scan.ROI;
+          roiIndices = new Set(scan.ROIIndices);
           drawPolar();
           status.textContent = `Scan ${scan.Meta.ScanCounter}`;
         } catch {

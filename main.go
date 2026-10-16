@@ -37,6 +37,10 @@ func run() error {
 	if *count == 0 {
 		return nil
 	}
+	roi, err := loadROI("roi.json")
+	if err != nil {
+		return err
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -59,7 +63,7 @@ func run() error {
 	}
 	defer source.Close()
 
-	view := newScanView()
+	view := newScanView(roi)
 	listener, err := net.Listen("tcp", net.JoinHostPort("", strconv.Itoa(*port)))
 	if err != nil {
 		return fmt.Errorf("listen for web requests: %w", err)

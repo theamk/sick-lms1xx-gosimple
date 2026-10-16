@@ -13,27 +13,35 @@ import (
 //go:embed web.html
 var scanPage []byte
 
+type scanMessage struct {
+	*ScanData
+	ROI        ROI
+	ROIIndices []int
+}
+
 type scanView struct {
 	mu      sync.Mutex
-	latest  *ScanData
+	roi     ROI
+	latest  *scanMessage
 	version uint64
 	changed chan struct{}
 }
 
-func newScanView() *scanView {
-	return &scanView{changed: make(chan struct{})}
+func newScanView(roi ROI) *scanView {
+	return &scanView{roi: roi, changed: make(chan struct{})}
 }
 
 func (view *scanView) publish(scan *ScanData) {
+	message := &scanMessage{ScanData: scan, ROI: view.roi, ROIIndices: view.roi.indices(scan.DIST1)}
 	view.mu.Lock()
 	defer view.mu.Unlock()
-	view.latest = scan
+	view.latest = message
 	view.version++
 	close(view.changed)
 	view.changed = make(chan struct{})
 }
 
-func (view *scanView) next(ctx context.Context, after uint64) (*ScanData, uint64, error) {
+func (view *scanView) next(ctx context.Context, after uint64) (*scanMessage, uint64, error) {
 	for {
 		view.mu.Lock()
 		latest, version, changed := view.latest, view.version, view.changed
