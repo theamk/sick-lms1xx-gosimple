@@ -1,18 +1,10 @@
 package main
 
 import (
-	"bufio"
+	"flag"
 	"fmt"
-	"io"
 	"log"
 	"net"
-	"os"
-	"strings"
-)
-
-const (
-	lmsAddress  = "192.168.24.14:2111"
-	startStream = "\x02sEN LMDscandata 1\x03"
 )
 
 func main() {
@@ -22,28 +14,34 @@ func main() {
 }
 
 func run() error {
-	conn, err := net.Dial("tcp", lmsAddress)
+	hostname := flag.String("hostname", "192.168.24.14", "LiDAR hostname or IP address")
+	count := flag.Int("count", 2, "Number of scan telegrams to print (-1 for unlimited)")
+	flag.Parse()
+	if *count < -1 {
+		return fmt.Errorf("count must be -1 or greater")
+	}
+	if *count == 0 {
+		return nil
+	}
+
+	address := net.JoinHostPort(*hostname, "2111")
+	lidar, err := newSickLMS1xx(address)
 	if err != nil {
-		return fmt.Errorf("connect to LMS111: %w", err)
+		return err
 	}
-	defer conn.Close()
-	fmt.Printf("Connected to LMS111 at %s\n", lmsAddress)
-	return streamRawData(conn, os.Stdout)
-}
+	defer lidar.Close()
+	fmt.Printf("Connected to LMS111 at %s\n", address)
 
-func streamRawData(conn io.ReadWriter, output io.Writer) error {
-	if _, err := io.WriteString(conn, startStream); err != nil {
-		return fmt.Errorf("enable scan data stream: %w", err)
-	}
-
-	reader := bufio.NewReader(conn)
-	for telegram := 0; telegram < 2; telegram++ {
-		data, err := reader.ReadString('\x03')
+	for remaining := *count; remaining != 0; {
+		data, err := lidar.readScanData()
 		if err != nil {
-			return fmt.Errorf("read telegram %d: %w", telegram+1, err)
+			return err
 		}
-		if _, err := fmt.Fprintln(output, strings.TrimSuffix(data, "\x03")); err != nil {
-			return fmt.Errorf("print telegram %d: %w", telegram+1, err)
+		if _, err := fmt.Printf("%+v\n", data); err != nil {
+			return fmt.Errorf("print scan telegram: %w", err)
+		}
+		if remaining > 0 {
+			remaining--
 		}
 	}
 	return nil
