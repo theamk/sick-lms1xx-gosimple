@@ -90,6 +90,7 @@
     let channel;
     let roi;
     let roiIndices = new Set();
+    let objdir = null;
     let stopped = false;
     let socket;
     let retry;
@@ -237,6 +238,15 @@
           context.fill();
         }
       }
+      if (roi && Number.isFinite(objdir)) {
+        const radians = ((roi.theta + objdir) % 360) * Math.PI / 180;
+        context.beginPath();
+        context.moveTo(centerX, centerY);
+        context.lineTo(centerX + maxRange * pixelsPerMetre * Math.cos(radians), centerY - maxRange * pixelsPerMetre * Math.sin(radians));
+        context.strokeStyle = '#893bc4';
+        context.lineWidth = 2;
+        context.stroke();
+      }
       context.beginPath();
       context.arc(centerX, centerY, 3, 0, 2 * Math.PI);
       context.fillStyle = '#c05b32';
@@ -272,6 +282,7 @@
           channel = scan.DIST1;
           roi = scan.ROI;
           roiIndices = new Set(scan.ROIIndices);
+          objdir = scan.objdir;
           updateROIControls();
           drawPolar();
           status.textContent = `Scan ${scan.Meta.ScanCounter}`;

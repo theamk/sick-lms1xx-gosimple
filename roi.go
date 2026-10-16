@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 )
 
 type ROI struct {
@@ -101,4 +102,22 @@ func (roi ROI) indices(channel ScanChannel) []int {
 		}
 	}
 	return indices
+}
+
+func (roi ROI) objectDirection(channel ScanChannel, indices []int) *float64 {
+	if len(indices) <= 2 {
+		return nil
+	}
+	angles := make([]float64, len(indices))
+	for position, index := range indices {
+		angle := float64(channel.StartAngleDegrees) + float64(index)*float64(channel.AngularStepDegrees)
+		angles[position] = math.Remainder(angle-roi.Theta, 360)
+	}
+	slices.Sort(angles)
+	middle := len(angles) / 2
+	median := angles[middle]
+	if len(angles)%2 == 0 {
+		median = (angles[middle-1] + angles[middle]) / 2
+	}
+	return &median
 }

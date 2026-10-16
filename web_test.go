@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"math"
@@ -145,6 +146,72 @@ func TestROIIndices(t *testing.T) {
 				t.Fatalf("indices = %v, want %v", got, test.want)
 			}
 		})
+	}
+}
+
+func TestObjectDirection(t *testing.T) {
+	cases := []struct {
+		name    string
+		theta   float64
+		start   float32
+		indices []int
+		want    float64
+	}{
+		{"no readings", 90, 89, nil, 0},
+		{"one reading", 90, 89, []int{0}, 0},
+		{"two readings", 90, 89, []int{0, 1}, 0},
+		{"centered", 90, 89, []int{0, 1, 2}, 0},
+		{"median not mean", 90, 87, []int{0, 1, 23}, -2},
+		{"even and unsorted", 90, 80, []int{8, 0, 4, 1}, -7.5},
+		{"positive offset", 90, 91, []int{0, 1, 2}, 2},
+		{"wraparound", 0, 359, []int{0, 1, 2}, 0},
+		{"negative angle", -1, 358, []int{0, 1, 2}, 0},
+		{"multiple turns", 720, 359, []int{0, 1, 2}, 0},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			roi := ROI{Theta: test.theta}
+			got := roi.objectDirection(ScanChannel{StartAngleDegrees: test.start, AngularStepDegrees: 1}, test.indices)
+			if len(test.indices) <= 2 {
+				if got != nil {
+					t.Fatalf("expected no direction, got %v", *got)
+				}
+			} else if got == nil || math.Abs(*got-test.want) > 1e-9 {
+				t.Fatalf("direction = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+func TestScanMessageObjectDirection(t *testing.T) {
+	view := newScanView(ROI{Theta: 90, R0: 0.5, R1: 2, W: 1})
+	view.publish(&ScanData{DIST1: ScanChannel{ScaleFactor: 1, StartAngleDegrees: 89, AngularStepDegrees: 1, Data: []uint16{1000, 1000, 1000, 0}}})
+	message, version, err := view.next(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if message.ObjDir == nil || *message.ObjDir != 0 {
+		t.Fatalf("expected centered direction, got %v", message.ObjDir)
+	}
+	view.adjustROI("theta+")
+	updated, _, err := view.next(context.Background(), version)
+	if err != nil || updated.ObjDir == nil || *updated.ObjDir != -1 {
+		t.Fatalf("ROI edit did not update object direction: %+v, %v", updated, err)
+	}
+	if *message.ObjDir != 0 {
+		t.Fatal("ROI edit mutated the previously published direction")
+	}
+	view.publish(&ScanData{DIST1: ScanChannel{ScaleFactor: 1, StartAngleDegrees: 90, Data: []uint16{1000, 1000, 3}}})
+	message, _, err = view.next(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if message.ObjDir != nil || !strings.Contains(string(data), `"objdir":null`) {
+		t.Fatalf("expected explicit null direction for two valid ROI points: %s", data)
 	}
 }
 

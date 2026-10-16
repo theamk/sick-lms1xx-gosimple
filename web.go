@@ -18,6 +18,15 @@ type scanMessage struct {
 	*ScanData
 	ROI        ROI
 	ROIIndices []int
+	ObjDir     *float64 `json:"objdir"`
+}
+
+func makeScanMessage(scan *ScanData, roi ROI) *scanMessage {
+	indices := roi.indices(scan.DIST1)
+	return &scanMessage{
+		ScanData: scan, ROI: roi, ROIIndices: indices,
+		ObjDir: roi.objectDirection(scan.DIST1, indices),
+	}
 }
 
 type roiSaveResult struct {
@@ -47,7 +56,7 @@ func (view *scanView) saveROI() error {
 func (view *scanView) publish(scan *ScanData) {
 	view.mu.Lock()
 	defer view.mu.Unlock()
-	view.latest = &scanMessage{ScanData: scan, ROI: view.roi, ROIIndices: view.roi.indices(scan.DIST1)}
+	view.latest = makeScanMessage(scan, view.roi)
 	view.version++
 	close(view.changed)
 	view.changed = make(chan struct{})
@@ -86,7 +95,7 @@ func (view *scanView) adjustROI(command string) bool {
 	view.roi = roi
 	if view.latest != nil {
 		scan := view.latest.ScanData
-		view.latest = &scanMessage{ScanData: scan, ROI: roi, ROIIndices: roi.indices(scan.DIST1)}
+		view.latest = makeScanMessage(scan, roi)
 		view.version++
 		close(view.changed)
 		view.changed = make(chan struct{})
