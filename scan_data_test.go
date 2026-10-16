@@ -2,13 +2,16 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func sampleTelegrams(t *testing.T) []string {
@@ -226,5 +229,98 @@ func TestReadScanDataParseError(t *testing.T) {
 	lidar := &SickLMS1xx{reader: bufio.NewReader(strings.NewReader("\x02sSN LMDscandata invalid\x03"))}
 	if scan, err := lidar.readScanData(); scan != nil || err == nil || !strings.Contains(err.Error(), "invalid version") {
 		t.Fatalf("expected nil scan and parse error, got %v, %v", scan, err)
+	}
+}
+
+func TestFileReplayLoops(t *testing.T) {
+	replay, err := newFileReplay(context.Background(), "sample-telegrams.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replay.Close()
+	samples := sampleTelegrams(t)
+	for index := 0; index < len(samples)*2+1; index++ {
+		want, err := parseLMDscandata(samples[index%len(samples)])
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := time.Now()
+		scan, err := replay.readScanData()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(scan, want) {
+			t.Fatalf("scan %d did not match replay order", index)
+		}
+		if replay.nextRead.Before(before.Add(20 * time.Millisecond)) {
+			t.Fatal("replay did not schedule the next scan")
+		}
+		replay.nextRead = time.Time{}
+	}
+}
+
+func TestFileReplayInput(t *testing.T) {
+	sample := sampleTelegrams(t)[0]
+	cases := []struct {
+		name    string
+		content string
+		wantErr string
+	}{
+		{"no trailing newline", sample, ""},
+		{"framed and non-scan lines", "\n\x02sEA LMDscandata 1\x03\r\n\x02" + sample + "\x03\r\n", ""},
+		{"empty", "", "no scan telegrams"},
+		{"non-scan only", "\nsEA LMDscandata 1\n", "no scan telegrams"},
+		{"invalid scan", "sSN LMDscandata invalid\n", "parse replay line 1"},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "telegrams.txt")
+			if err := os.WriteFile(path, []byte(test.content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			replay, err := newFileReplay(context.Background(), path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer replay.Close()
+			for index := 0; index < 2; index++ {
+				scan, err := replay.readScanData()
+				if test.wantErr != "" {
+					if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+						t.Fatalf("expected %q, got %v", test.wantErr, err)
+					}
+					return
+				}
+				if err != nil || scan == nil || scan.Meta.ScanCounter != 0xF46F {
+					t.Fatalf("unexpected replay scan: %v, error: %v", scan, err)
+				}
+				replay.nextRead = time.Time{}
+			}
+		})
+	}
+}
+
+func TestFileReplayCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	replay, err := newFileReplay(ctx, "sample-telegrams.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replay.Close()
+	replay.nextRead = time.Now().Add(time.Hour)
+	result := make(chan error, 1)
+	go func() {
+		_, err := replay.readScanData()
+		result <- err
+	}()
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected cancellation, got %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("replay did not stop on cancellation")
 	}
 }
