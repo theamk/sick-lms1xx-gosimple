@@ -14,6 +14,7 @@
     #status { color: var(--accent); font-size: 12px; }
     .controls { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; font-size: 12px; }
     .controls label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+    header:not(:has(#details:checked)) :is(.roi-controls, #meta, #save-result) { display: none; }
     #save-roi { height: 30px; padding: 0 4px; border: 1px solid var(--line); border-radius: 3px; color: var(--ink); background: #f7f9f7; font: 11px "DejaVu Sans Mono", monospace; cursor: pointer; }
     #save-roi:hover:not(:disabled) { border-color: var(--accent); background: #e5eee8; }
     #save-roi:disabled { opacity: 0.4; cursor: default; }
@@ -41,11 +42,12 @@
       <h1>SICK LMS1xx</h1>
       <div class="controls">
         <label><input id="roi-only" type="checkbox">ROI only</label>
+        <label><input id="details" type="checkbox" aria-controls="roi-controls meta save-result">Details</label>
         <span id="save-result" role="status"></span>
         <span id="status" role="status">Connecting</span>
       </div>
     </div>
-    <div class="roi-controls" aria-label="ROI adjustments">
+    <div id="roi-controls" class="roi-controls" aria-label="ROI adjustments">
       <div class="roi-control">
         <output id="roi-theta">theta: --</output>
         <button type="button" data-command="theta-" title="Decrease theta by 1 degree" disabled>theta-</button>
