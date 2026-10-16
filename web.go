@@ -20,16 +20,28 @@ type scanMessage struct {
 	ROIIndices []int
 }
 
+type roiSaveResult struct {
+	Type  string `json:"type"`
+	Error string `json:"error,omitempty"`
+}
+
 type scanView struct {
 	mu      sync.Mutex
 	roi     ROI
+	roiPath string
 	latest  *scanMessage
 	version uint64
 	changed chan struct{}
 }
 
 func newScanView(roi ROI) *scanView {
-	return &scanView{roi: roi, changed: make(chan struct{})}
+	return &scanView{roi: roi, roiPath: "roi.json", changed: make(chan struct{})}
+}
+
+func (view *scanView) saveROI() error {
+	view.mu.Lock()
+	defer view.mu.Unlock()
+	return saveROI(view.roiPath, view.roi)
 }
 
 func (view *scanView) publish(scan *ScanData) {
@@ -119,6 +131,7 @@ func (view *scanView) serveWebSocket(response http.ResponseWriter, request *http
 	ctx, cancel := context.WithCancel(request.Context())
 	defer cancel()
 	requests := make(chan struct{}, 1)
+	saveResults := make(chan roiSaveResult, 1)
 	go func() {
 		defer cancel()
 		for {
@@ -138,33 +151,62 @@ func (view *scanView) serveWebSocket(response http.ResponseWriter, request *http
 						return
 					default:
 					}
+				} else if string(message) == "save" {
+					result := roiSaveResult{Type: "roi-saved"}
+					if err := view.saveROI(); err != nil {
+						result.Error = err.Error()
+					}
+					select {
+					case saveResults <- result:
+					case <-ctx.Done():
+						return
+					}
+					continue
 				} else if view.adjustROI(string(message)) {
 					continue
 				}
 			}
-			conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "expected scan or ROI adjustment"), time.Now().Add(time.Second))
+			conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "expected scan, ROI adjustment, or save"), time.Now().Add(time.Second))
 			return
 		}
 	}()
-	var version uint64
+	scans := make(chan *scanMessage)
+	go func() {
+		defer cancel()
+		var version uint64
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-requests:
+			}
+			waitCtx, stopWaiting := context.WithTimeout(ctx, 10*time.Second)
+			scan, nextVersion, err := view.next(waitCtx, version)
+			stopWaiting()
+			if err != nil {
+				return
+			}
+			select {
+			case scans <- scan:
+				version = nextVersion
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
 	for {
+		var message any
 		select {
 		case <-ctx.Done():
 			return
-		case <-requests:
-		}
-		waitCtx, stopWaiting := context.WithTimeout(ctx, 10*time.Second)
-		scan, nextVersion, err := view.next(waitCtx, version)
-		stopWaiting()
-		if err != nil {
-			return
+		case message = <-saveResults:
+		case message = <-scans:
 		}
 		if err := conn.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
 			return
 		}
-		if err := conn.WriteJSON(scan); err != nil {
+		if err := conn.WriteJSON(message); err != nil {
 			return
 		}
-		version = nextVersion
 	}
 }

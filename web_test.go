@@ -325,3 +325,131 @@ func TestConcurrentROIUpdates(t *testing.T) {
 		t.Fatalf("inconsistent ROI update: %+v", message)
 	}
 }
+
+func TestSaveROI(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "roi.json")
+	initial := ROI{Theta: 90, R0: 0.5, R1: 2, W: 1}
+	if err := saveROI(path, initial); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	want := ROI{Theta: 91, R0: 0.55, R1: 2.05, W: 1.05}
+	if err := saveROI(path, want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := loadROI(path)
+	if err != nil || got != want {
+		t.Fatalf("saved ROI = %+v, error %v; want %+v", got, err, want)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("save changed configuration permissions to %v", info.Mode().Perm())
+	}
+	if err := saveROI(path, ROI{Theta: math.NaN()}); err == nil {
+		t.Fatal("accepted unencodable ROI")
+	}
+	got, err = loadROI(path)
+	if err != nil || got != want {
+		t.Fatalf("failed save changed existing configuration: %+v, %v", got, err)
+	}
+	files, err := filepath.Glob(filepath.Join(filepath.Dir(path), ".roi-*.json"))
+	if err != nil || len(files) != 0 {
+		t.Fatalf("save left temporary files: %v, %v", files, err)
+	}
+}
+
+func TestScanWebSocketSaveROI(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		name := "success"
+		if fail {
+			name = "failure"
+		}
+		t.Run(name, func(t *testing.T) {
+			view := newScanView(ROI{Theta: 90, R0: 0.5, R1: 2, W: 1})
+			view.roiPath = filepath.Join(t.TempDir(), "roi.json")
+			if fail {
+				view.roiPath = filepath.Join(view.roiPath, "missing", "roi.json")
+			} else if err := saveROI(view.roiPath, view.roi); err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewServer(view.handler())
+			defer server.Close()
+			conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/ws", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			for _, command := range []string{"theta+", "r0+", "save"} {
+				if err := conn.WriteMessage(websocket.TextMessage, []byte(command)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var result roiSaveResult
+			if err := conn.ReadJSON(&result); err != nil {
+				t.Fatal(err)
+			}
+			if result.Type != "roi-saved" || (result.Error != "") != fail {
+				t.Fatalf("unexpected save response: %+v", result)
+			}
+			want := ROI{Theta: 91, R0: 0.55, R1: 2, W: 1}
+			if !fail {
+				got, err := loadROI(view.roiPath)
+				if err != nil || got != want {
+					t.Fatalf("save did not persist preceding adjustments: %+v, %v", got, err)
+				}
+			}
+			view.publish(&ScanData{})
+			if err := conn.WriteMessage(websocket.TextMessage, []byte("scan")); err != nil {
+				t.Fatal(err)
+			}
+			var scan scanMessage
+			if err := conn.ReadJSON(&scan); err != nil || scan.ROI != want {
+				t.Fatalf("scan flow did not continue after save: %+v, %v", scan, err)
+			}
+		})
+	}
+}
+
+func TestScanWebSocketSaveWhileScanPending(t *testing.T) {
+	view := newScanView(ROI{Theta: 90, R0: 0.5, R1: 2, W: 1})
+	view.roiPath = filepath.Join(t.TempDir(), "roi.json")
+	view.publish(&ScanData{})
+	server := httptest.NewServer(view.handler())
+	defer server.Close()
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.WriteMessage(websocket.TextMessage, []byte("scan")); err != nil {
+		t.Fatal(err)
+	}
+	var scan scanMessage
+	if err := conn.ReadJSON(&scan); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"scan", "save"} {
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(command)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var result roiSaveResult
+	if err := conn.ReadJSON(&result); err != nil || result.Type != "roi-saved" || result.Error != "" {
+		t.Fatalf("save did not complete while scan pending: %+v, %v", result, err)
+	}
+	view.publish(&ScanData{Meta: ScanDataMeta{ScanCounter: 2}})
+	if err := conn.ReadJSON(&scan); err != nil || scan.Meta.ScanCounter != 2 {
+		t.Fatalf("pending scan was lost after saving: %+v, %v", scan, err)
+	}
+}

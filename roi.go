@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"path/filepath"
 )
 
 type ROI struct {
@@ -43,6 +44,41 @@ func loadROI(path string) (ROI, error) {
 		return ROI{}, fmt.Errorf("ROI requires 0 <= r0 < r1 and w > 0")
 	}
 	return roi, nil
+}
+
+func saveROI(path string, roi ROI) error {
+	data, err := json.MarshalIndent(roi, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode ROI configuration: %w", err)
+	}
+	mode := os.FileMode(0644)
+	if info, err := os.Stat(path); err == nil {
+		mode = info.Mode().Perm()
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("inspect ROI configuration: %w", err)
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), ".roi-*.json")
+	if err != nil {
+		return fmt.Errorf("create ROI configuration: %w", err)
+	}
+	defer os.Remove(file.Name())
+	defer file.Close()
+	if err := file.Chmod(mode); err != nil {
+		return fmt.Errorf("set ROI configuration permissions: %w", err)
+	}
+	if _, err := file.Write(append(data, '\n')); err != nil {
+		return fmt.Errorf("write ROI configuration: %w", err)
+	}
+	if err := file.Sync(); err != nil {
+		return fmt.Errorf("flush ROI configuration: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close ROI configuration: %w", err)
+	}
+	if err := os.Rename(file.Name(), path); err != nil {
+		return fmt.Errorf("replace ROI configuration: %w", err)
+	}
+	return nil
 }
 
 func (roi ROI) indices(channel ScanChannel) []int {

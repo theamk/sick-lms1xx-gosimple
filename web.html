@@ -14,9 +14,15 @@
     #status { color: var(--accent); font-size: 12px; }
     .controls { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; font-size: 12px; }
     .controls label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+    #save-roi { height: 30px; padding: 0 4px; border: 1px solid var(--line); border-radius: 3px; color: var(--ink); background: #f7f9f7; font: 11px "DejaVu Sans Mono", monospace; cursor: pointer; }
+    #save-roi:hover:not(:disabled) { border-color: var(--accent); background: #e5eee8; }
+    #save-roi:disabled { opacity: 0.4; cursor: default; }
+    #save-result { font-size: 11px; overflow-wrap: anywhere; }
+    #save-result[data-error="true"] { color: #ba315f; }
     input[type="checkbox"] { margin: 0; accent-color: #087d67; }
     .roi-controls { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; max-width: 640px; margin-top: 12px; }
     .roi-control { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+    .roi-width { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .roi-control output { grid-column: 1 / -1; font-size: 11px; overflow-wrap: anywhere; }
     .roi-control button { min-width: 0; height: 30px; padding: 0 4px; border: 1px solid var(--line); border-radius: 3px; color: var(--ink); background: #f7f9f7; font: 11px "DejaVu Sans Mono", monospace; cursor: pointer; }
     .roi-control button:hover:not(:disabled) { background: #e5eee8; border-color: var(--accent); }
@@ -33,7 +39,11 @@
   <header>
     <div class="heading">
       <h1>SICK LMS1xx</h1>
-      <div class="controls"><label><input id="roi-only" type="checkbox">ROI only</label><span id="status" role="status">Connecting</span></div>
+      <div class="controls">
+        <label><input id="roi-only" type="checkbox">ROI only</label>
+        <span id="save-result" role="status"></span>
+        <span id="status" role="status">Connecting</span>
+      </div>
     </div>
     <div class="roi-controls" aria-label="ROI adjustments">
       <div class="roi-control">
@@ -51,10 +61,11 @@
         <button type="button" data-command="r1-" title="Decrease outer radius by 0.05 m" disabled>r1-</button>
         <button type="button" data-command="r1+" title="Increase outer radius by 0.05 m" disabled>r1+</button>
       </div>
-      <div class="roi-control">
+      <div class="roi-control roi-width">
         <output id="roi-w">w: --</output>
         <button type="button" data-command="w-" title="Decrease width by 0.05 m" disabled>w-</button>
         <button type="button" data-command="w+" title="Increase width by 0.05 m" disabled>w+</button>
+        <button id="save-roi" type="button" title="Save current ROI to roi.json" disabled>Save</button>
       </div>
     </div>
     <pre id="meta">{}</pre>
@@ -71,6 +82,9 @@
     const roiOnly = document.getElementById('roi-only');
     const channelLabel = document.getElementById('channel-label');
     const adjustmentButtons = Array.from(document.querySelectorAll('[data-command]'));
+    const saveButton = document.getElementById('save-roi');
+    const saveResult = document.getElementById('save-result');
+    let saving = false;
     let channel;
     let roi;
     let roiIndices = new Set();
@@ -80,6 +94,7 @@
 
     function updateROIControls() {
       const connected = socket && socket.readyState === WebSocket.OPEN && roi;
+      saveButton.disabled = !connected || saving;
       for (const button of adjustmentButtons) {
         let disabled = !connected;
         if (connected) {
@@ -102,10 +117,20 @@
     for (const button of adjustmentButtons) {
       button.addEventListener('click', () => {
         if (socket && socket.readyState === WebSocket.OPEN && !button.disabled) {
+          saveResult.textContent = '';
           socket.send(button.dataset.command);
         }
       });
     }
+
+    saveButton.addEventListener('click', () => {
+      if (!socket || socket.readyState !== WebSocket.OPEN || saveButton.disabled) return;
+      saving = true;
+      saveResult.dataset.error = 'false';
+      saveResult.textContent = 'Saving';
+      updateROIControls();
+      socket.send('save');
+    });
 
     function roiCorners() {
       if (!roi) return [];
@@ -234,6 +259,13 @@
       connection.addEventListener('message', (event) => {
         try {
           const scan = JSON.parse(event.data);
+          if (scan.type === 'roi-saved') {
+            saving = false;
+            saveResult.dataset.error = String(Boolean(scan.error));
+            saveResult.textContent = scan.error ? `Save failed: ${scan.error}` : 'Saved';
+            updateROIControls();
+            return;
+          }
           metadata.textContent = JSON.stringify(scan.Meta);
           channel = scan.DIST1;
           roi = scan.ROI;
@@ -254,6 +286,11 @@
       });
       connection.addEventListener('error', () => connection.close());
       connection.addEventListener('close', () => {
+        if (saving) {
+          saving = false;
+          saveResult.dataset.error = 'true';
+          saveResult.textContent = 'Save interrupted';
+        }
         updateROIControls();
         if (stopped) return;
         status.textContent = 'Disconnected';
