@@ -53,13 +53,14 @@ func (view *scanView) saveROI() error {
 	return saveROI(view.roiPath, view.roi)
 }
 
-func (view *scanView) publish(scan *ScanData) {
+func (view *scanView) publish(scan *ScanData) *scanMessage {
 	view.mu.Lock()
 	defer view.mu.Unlock()
 	view.latest = makeScanMessage(scan, view.roi)
 	view.version++
 	close(view.changed)
 	view.changed = make(chan struct{})
+	return view.latest
 }
 
 func (view *scanView) adjustROI(command string) bool {
