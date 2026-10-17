@@ -29,6 +29,7 @@ func run() error {
 	inputFile := flag.String("input-file", "", "Replay scan telegrams from a text file instead of connecting to LiDAR")
 	roiFile := flag.String("roi-file", "roi.json", "ROI configuration file to load and save")
 	appInfo := flag.String("app-info", "/dev/shm/app-info", "App-info output file (empty to disable)")
+	objdirSocket := flag.String("objdir-socket", "/lms1xx/objdir", "Abstract Unix datagram receiver name (optional @ prefix; empty to disable)")
 	flag.Parse()
 	if *count < -1 {
 		return fmt.Errorf("count must be -1 or greater")
@@ -85,7 +86,7 @@ func run() error {
 	log.Printf("Scan view: http://localhost:%d", listener.Addr().(*net.TCPAddr).Port)
 
 	scanResult := make(chan error, 1)
-	go func() { scanResult <- streamScans(source, view, *count, *printScans, *appInfo) }()
+	go func() { scanResult <- streamScans(source, view, *count, *printScans, *appInfo, *objdirSocket) }()
 	select {
 	case <-ctx.Done():
 		return nil
@@ -104,7 +105,12 @@ type scanSource interface {
 	Close() error
 }
 
-func streamScans(source scanSource, view *scanView, count int, printScans bool, appInfo string) error {
+func streamScans(source scanSource, view *scanView, count int, printScans bool, appInfo, objdirSocket string) error {
+	sender, err := newObjdirSender(objdirSocket)
+	if err != nil {
+		return err
+	}
+	defer sender.Close()
 	framesUntilInfo := 10
 	for remaining := count; remaining != 0; {
 		data, err := source.readScanData()
@@ -117,6 +123,7 @@ func streamScans(source scanSource, view *scanView, count int, printScans bool, 
 			return err
 		}
 		message := view.publish(data)
+		sender.send(message.ObjDir)
 		framesUntilInfo--
 		if framesUntilInfo == 0 {
 			if err := writeAppInfo(appInfo, message, nil); err != nil {
