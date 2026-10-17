@@ -22,7 +22,7 @@ func main() {
 }
 
 func run() error {
-	hostname := flag.String("hostname", "192.168.24.14", "LiDAR hostname or IP address")
+	hostname := flag.String("hostname", "192.168.1.121", "LiDAR hostname or IP address")
 	count := flag.Int("count", -1, "Number of scan telegrams to read (-1 for unlimited)")
 	printScans := flag.Bool("print", false, "Print scan data to stdout")
 	port := flag.Int("port", 1080, "Web server port (0 for automatic assignment)")

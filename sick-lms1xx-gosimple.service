@@ -1,0 +1,11 @@
+[Unit]
+Description=SICK LMS1xx LiDAR reader
+
+[Service]
+ExecStart=/usr/local/bin/sick-lms1xx-gosimple -roi-file=/home/dietpi/roi.json
+User=dietpi
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
