@@ -59,7 +59,7 @@ func run() error {
 		address := net.JoinHostPort(*hostname, "2111")
 		lidar, err := newSickLMS1xx(address)
 		if err != nil {
-			if infoErr := writeAppInfo(*appInfo, nil, err); infoErr != nil {
+			if infoErr := writeAppInfo(*appInfo, nil, err, false); infoErr != nil {
 				return errors.Join(err, infoErr)
 			}
 			return err
@@ -116,7 +116,7 @@ func streamScans(source scanSource, view *scanView, count int, printScans bool, 
 		data, err := source.readScanData()
 		if err != nil {
 			if !errors.Is(err, context.Canceled) {
-				if infoErr := writeAppInfo(appInfo, nil, err); infoErr != nil {
+				if infoErr := writeAppInfo(appInfo, nil, err, sender.failed()); infoErr != nil {
 					return errors.Join(err, infoErr)
 				}
 			}
@@ -126,7 +126,7 @@ func streamScans(source scanSource, view *scanView, count int, printScans bool, 
 		sender.send(message.ObjDir)
 		framesUntilInfo--
 		if framesUntilInfo == 0 {
-			if err := writeAppInfo(appInfo, message, nil); err != nil {
+			if err := writeAppInfo(appInfo, message, nil, sender.failed()); err != nil {
 				return err
 			}
 			framesUntilInfo = 10

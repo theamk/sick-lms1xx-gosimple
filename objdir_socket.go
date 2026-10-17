@@ -36,6 +36,10 @@ func (sender *objdirSender) Close() error {
 	return syscall.Close(sender.fd)
 }
 
+func (sender *objdirSender) failed() bool {
+	return sender != nil && sender.status != "" && sender.status != "ok"
+}
+
 func (sender *objdirSender) send(direction *float64) {
 	if sender == nil {
 		return
