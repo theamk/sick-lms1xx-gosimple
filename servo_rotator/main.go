@@ -1,0 +1,154 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/stianeikeland/go-rpio/v4"
+)
+
+const (
+	servoGPIO    = 18
+	pwmClockHz   = 1000000
+	pwmPeriodUS  = 20000
+	updatePeriod = 20 * time.Millisecond
+)
+
+func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
+	socketName := flag.String("objdir-socket", "/lms1xx/objdir", "Abstract objdir datagram socket (optional @ prefix)")
+	dryRun := flag.Bool("dry-run", false, "Log servo positions without accessing GPIO")
+	var config servoConfig
+	flag.Float64Var(&config.maxAngle, "max-angle", 90, "Maximum angle from center in either direction (degrees)")
+	flag.IntVar(&config.minPulse, "min-pulse-us", 1000, "Pulse width at negative maximum angle (microseconds)")
+	flag.IntVar(&config.centerPulse, "center-pulse-us", 1500, "Pulse width at center (microseconds)")
+	flag.IntVar(&config.maxPulse, "max-pulse-us", 2000, "Pulse width at positive maximum angle (microseconds)")
+	flag.Float64Var(&config.returnSpeed, "return-speed", 10, "Return-to-center speed (degrees per second)")
+	flag.DurationVar(&config.timeout, "timeout", time.Second, "Return to center after this long without valid input")
+	flag.Parse()
+	if err := config.validate(); err != nil {
+		return err
+	}
+	if *socketName == "" {
+		return fmt.Errorf("objdir-socket must not be empty")
+	}
+	name := *socketName
+	if name[0] != '@' && name[0] != '\x00' {
+		name = "@" + name
+	}
+	receiver, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: name, Net: "unixgram"})
+	if err != nil {
+		return fmt.Errorf("listen for objdir: %w", err)
+	}
+	defer receiver.Close()
+
+	writePulse := func(uint32) {}
+	if !*dryRun {
+		if os.Geteuid() != 0 {
+			return fmt.Errorf("hardware PWM requires root on the Raspberry Pi; use -dry-run to test without GPIO")
+		}
+		if err := rpio.Open(); err != nil {
+			return fmt.Errorf("open Raspberry Pi GPIO: %w", err)
+		}
+		pin := rpio.Pin(servoGPIO)
+		defer func() {
+			pin.DutyCycle(0, pwmPeriodUS)
+			pin.Input()
+			rpio.Close()
+		}()
+		pin.Pwm()
+		pin.Freq(pwmClockHz)
+		writePulse = func(pulse uint32) { pin.DutyCycle(pulse, pwmPeriodUS) }
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	updates := make(chan directionUpdate, 1)
+	readResult := make(chan error, 1)
+	go func() { readResult <- receiveDirections(ctx, receiver, updates) }()
+	controller := servoController{config: config}
+	var previousPulse uint32
+	apply := func(angle float64) {
+		pulse := config.pulse(angle)
+		if pulse != previousPulse {
+			writePulse(pulse)
+			previousPulse = pulse
+			if *dryRun {
+				log.Printf("servo angle=%+.2f pulse=%dus", angle, pulse)
+			}
+		}
+	}
+	apply(0)
+	log.Printf("Listening on %s; GPIO18 (physical pin 12), 50 Hz PWM; dry-run=%t", name, *dryRun)
+	ticker := time.NewTicker(updatePeriod)
+	defer ticker.Stop()
+	previousTick := time.Now()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case err := <-readResult:
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		case update := <-updates:
+			controller.receive(update.angle, update.received)
+		case now := <-ticker.C:
+			elapsed := min(now.Sub(previousTick), 100*time.Millisecond)
+			previousTick = now
+			apply(controller.step(now, elapsed))
+		}
+	}
+}
+
+type directionUpdate struct {
+	angle    *float64
+	received time.Time
+}
+
+func receiveDirections(ctx context.Context, receiver *net.UnixConn, updates chan directionUpdate) error {
+	buffer := make([]byte, 4096)
+	for {
+		count, _, flags, _, err := receiver.ReadMsgUnix(buffer, nil)
+		if err != nil {
+			return fmt.Errorf("receive objdir: %w", err)
+		}
+		if flags&syscall.MSG_TRUNC != 0 {
+			log.Print("Ignoring oversized objdir datagram")
+			continue
+		}
+		angle, err := parseObjdir(buffer[:count])
+		if err != nil {
+			log.Printf("Ignoring invalid objdir datagram: %v", err)
+			continue
+		}
+		update := directionUpdate{angle: angle, received: time.Now()}
+		select {
+		case updates <- update:
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+			select {
+			case <-updates:
+			default:
+			}
+			select {
+			case updates <- update:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
+}

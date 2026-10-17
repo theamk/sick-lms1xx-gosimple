@@ -1,0 +1,169 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"math"
+	"net"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func testServoConfig() servoConfig {
+	return servoConfig{maxAngle: 90, minPulse: 1000, centerPulse: 1500, maxPulse: 2000, returnSpeed: 10, timeout: time.Second}
+}
+
+func TestParseObjdir(t *testing.T) {
+	for _, test := range []struct {
+		data string
+		want float64
+		none bool
+	}{
+		{"{\"objdir\":null}\n", 0, true},
+		{"{\"objdir\":0}\n", 0, false},
+		{"{\"objdir\":-17.25}\n", -17.25, false},
+	} {
+		angle, err := parseObjdir([]byte(test.data))
+		if err != nil || (angle == nil) != test.none {
+			t.Fatalf("parse %q: angle %v, error %v", test.data, angle, err)
+		}
+		if angle != nil && *angle != test.want {
+			t.Fatalf("angle = %v, want %v", *angle, test.want)
+		}
+	}
+	for _, invalid := range []string{`{}`, `null`, `{"objdir":"oops"}`, `{"objdir":true}`, `{"objdir":1e999}`, `{"objdir":0} {}`, `not json`} {
+		if _, err := parseObjdir([]byte(invalid)); err == nil {
+			t.Errorf("accepted invalid message: %s", invalid)
+		}
+	}
+}
+
+func TestServoPulse(t *testing.T) {
+	config := testServoConfig()
+	if err := config.validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		angle float64
+		pulse uint32
+	}{{-180, 1000}, {-90, 1000}, {-45, 1250}, {0, 1500}, {45, 1750}, {90, 2000}, {180, 2000}} {
+		if got := config.pulse(test.angle); got != test.pulse {
+			t.Errorf("pulse(%v) = %d, want %d", test.angle, got, test.pulse)
+		}
+	}
+	config.centerPulse = 1400
+	if config.pulse(-45) != 1200 || config.pulse(45) != 1700 {
+		t.Fatal("asymmetric calibration was not applied")
+	}
+}
+
+func TestServoReturnToCenter(t *testing.T) {
+	for _, target := range []float64{-30, 0, 30, 180} {
+		controller := servoController{config: testServoConfig()}
+		now := time.Now()
+		controller.receive(&target, now)
+		want := max(-90.0, min(90.0, target))
+		if got := controller.step(now, 20*time.Millisecond); got != want {
+			t.Fatalf("target %v became %v, want %v", target, got, want)
+		}
+		controller.receive(nil, now)
+		previous := math.Abs(controller.angle)
+		for index := 0; index < 500; index++ {
+			now = now.Add(20 * time.Millisecond)
+			current := math.Abs(controller.step(now, 20*time.Millisecond))
+			if current > previous || previous-current > 0.200000001 {
+				t.Fatalf("return jumped from %v to %v", previous, current)
+			}
+			previous = current
+		}
+		if controller.angle != 0 {
+			t.Fatalf("did not return to center: %v", controller.angle)
+		}
+	}
+}
+
+func TestServoTimeout(t *testing.T) {
+	controller := servoController{config: testServoConfig()}
+	now := time.Now()
+	target := 30.0
+	controller.receive(&target, now)
+	controller.step(now, 20*time.Millisecond)
+	if got := controller.step(now.Add(time.Second), 100*time.Millisecond); got != 29 {
+		t.Fatalf("stale target did not drift toward center: %v", got)
+	}
+	target = -20
+	controller.receive(&target, now.Add(2*time.Second))
+	if got := controller.step(now.Add(2*time.Second), 20*time.Millisecond); got != -20 {
+		t.Fatalf("fresh target did not resume tracking: %v", got)
+	}
+}
+
+func TestInvalidServoConfig(t *testing.T) {
+	for _, change := range []func(*servoConfig){
+		func(config *servoConfig) { config.maxAngle = 0 },
+		func(config *servoConfig) { config.maxAngle = math.Inf(1) },
+		func(config *servoConfig) { config.minPulse = 0 },
+		func(config *servoConfig) { config.centerPulse = config.minPulse },
+		func(config *servoConfig) { config.maxPulse = config.centerPulse },
+		func(config *servoConfig) { config.maxPulse = 20000 },
+		func(config *servoConfig) { config.returnSpeed = -1 },
+		func(config *servoConfig) { config.returnSpeed = math.NaN() },
+		func(config *servoConfig) { config.timeout = 0 },
+	} {
+		config := testServoConfig()
+		change(&config)
+		if err := config.validate(); err == nil {
+			t.Fatalf("accepted invalid servo configuration: %+v", config)
+		}
+	}
+}
+
+func TestReceiveDirections(t *testing.T) {
+	address := &net.UnixAddr{Name: "@" + filepath.Join(t.TempDir(), "objdir"), Net: "unixgram"}
+	receiver, err := net.ListenUnixgram("unixgram", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer receiver.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	updates := make(chan directionUpdate, 1)
+	result := make(chan error, 1)
+	go func() { result <- receiveDirections(ctx, receiver, updates) }()
+	sender, err := net.DialUnix("unixgram", nil, address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sender.Close()
+	for _, test := range []struct {
+		data string
+		want float64
+		none bool
+	}{{"{\"objdir\":-17.25}\n", -17.25, false}, {"{\"objdir\":null}\n", 0, true}, {"{\"objdir\":0}\n", 0, false}} {
+		if _, err := sender.Write([]byte("invalid JSON")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sender.Write(bytes.Repeat([]byte("x"), 5000)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sender.Write([]byte(test.data)); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case update := <-updates:
+			if (update.angle == nil) != test.none || (update.angle != nil && *update.angle != test.want) || update.received.IsZero() {
+				t.Fatalf("unexpected update for %s: %+v", test.data, update)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("timed out receiving objdir update")
+		}
+	}
+	cancel()
+	receiver.Close()
+	select {
+	case <-result:
+	case <-time.After(time.Second):
+		t.Fatal("socket receiver did not stop")
+	}
+}

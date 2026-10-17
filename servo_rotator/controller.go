@@ -1,0 +1,88 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"math"
+	"time"
+)
+
+type servoConfig struct {
+	maxAngle    float64
+	minPulse    int
+	centerPulse int
+	maxPulse    int
+	returnSpeed float64
+	timeout     time.Duration
+}
+
+func (config servoConfig) validate() error {
+	if config.maxAngle <= 0 || math.IsNaN(config.maxAngle) || math.IsInf(config.maxAngle, 0) {
+		return fmt.Errorf("max-angle must be finite and positive")
+	}
+	if config.minPulse <= 0 || config.minPulse >= config.centerPulse || config.centerPulse >= config.maxPulse || config.maxPulse >= 20000 {
+		return fmt.Errorf("pulse widths must satisfy 0 < min-pulse-us < center-pulse-us < max-pulse-us < 20000")
+	}
+	if config.returnSpeed <= 0 || math.IsNaN(config.returnSpeed) || math.IsInf(config.returnSpeed, 0) || config.timeout <= 0 {
+		return fmt.Errorf("return-speed and timeout must be positive and finite")
+	}
+	return nil
+}
+
+func (config servoConfig) pulse(angle float64) uint32 {
+	angle = max(-config.maxAngle, min(config.maxAngle, angle))
+	span := float64(config.maxPulse - config.centerPulse)
+	if angle < 0 {
+		span = float64(config.centerPulse - config.minPulse)
+	}
+	return uint32(math.Round(float64(config.centerPulse) + angle/config.maxAngle*span))
+}
+
+func parseObjdir(data []byte) (*float64, error) {
+	var message map[string]json.RawMessage
+	if err := json.Unmarshal(data, &message); err != nil {
+		return nil, fmt.Errorf("decode objdir: %w", err)
+	}
+	raw, ok := message["objdir"]
+	if !ok {
+		return nil, fmt.Errorf("message is missing objdir")
+	}
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil, nil
+	}
+	var angle float64
+	if err := json.Unmarshal(raw, &angle); err != nil {
+		return nil, fmt.Errorf("decode objdir angle: %w", err)
+	}
+	if math.IsNaN(angle) || math.IsInf(angle, 0) {
+		return nil, fmt.Errorf("objdir angle must be finite")
+	}
+	return &angle, nil
+}
+
+type servoController struct {
+	config   servoConfig
+	angle    float64
+	target   *float64
+	received time.Time
+}
+
+func (controller *servoController) receive(target *float64, now time.Time) {
+	controller.target = target
+	controller.received = now
+}
+
+func (controller *servoController) step(now time.Time, elapsed time.Duration) float64 {
+	if controller.target != nil && now.Sub(controller.received) < controller.config.timeout {
+		controller.angle = max(-controller.config.maxAngle, min(controller.config.maxAngle, *controller.target))
+		return controller.angle
+	}
+	step := controller.config.returnSpeed * max(0, elapsed.Seconds())
+	if controller.angle > 0 {
+		controller.angle = max(0, controller.angle-step)
+	} else {
+		controller.angle = min(0, controller.angle+step)
+	}
+	return controller.angle
+}
