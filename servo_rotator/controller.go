@@ -12,6 +12,7 @@ import (
 
 type servoConfig struct {
 	maxAngle    float64
+	angleScale  float64
 	minPulse    int
 	centerPulse int
 	maxPulse    int
@@ -22,6 +23,9 @@ type servoConfig struct {
 func (config servoConfig) validate() error {
 	if config.maxAngle <= 0 || math.IsNaN(config.maxAngle) || math.IsInf(config.maxAngle, 0) {
 		return fmt.Errorf("max-angle must be finite and positive")
+	}
+	if math.IsNaN(config.angleScale) || math.IsInf(config.angleScale, 0) {
+		return fmt.Errorf("scale-angle must be finite")
 	}
 	if config.minPulse <= 0 || config.minPulse >= config.centerPulse || config.centerPulse >= config.maxPulse || config.maxPulse >= 20000 {
 		return fmt.Errorf("pulse widths must satisfy 0 < min-pulse-us < center-pulse-us < max-pulse-us < 20000")
@@ -53,7 +57,11 @@ func parseTestAngle(value string) (*float64, error) {
 }
 
 func setAngleOnce(angle float64, config servoConfig, writePulse func(uint32)) {
-	writePulse(config.pulse(angle))
+	writePulse(config.pulse(config.scaledAngle(angle)))
+}
+
+func (config servoConfig) scaledAngle(angle float64) float64 {
+	return angle * config.angleScale
 }
 
 func parseObjdir(data []byte) (*float64, error) {
@@ -92,7 +100,8 @@ func (controller *servoController) receive(target *float64, now time.Time) {
 
 func (controller *servoController) step(now time.Time, elapsed time.Duration) float64 {
 	if controller.target != nil && now.Sub(controller.received) < controller.config.timeout {
-		controller.angle = max(-controller.config.maxAngle, min(controller.config.maxAngle, *controller.target))
+		angle := controller.config.scaledAngle(*controller.target)
+		controller.angle = max(-controller.config.maxAngle, min(controller.config.maxAngle, angle))
 		return controller.angle
 	}
 	step := controller.config.returnSpeed * max(0, elapsed.Seconds())

@@ -11,7 +11,7 @@ import (
 )
 
 func testServoConfig() servoConfig {
-	return servoConfig{maxAngle: 90, minPulse: 1000, centerPulse: 1500, maxPulse: 2000, returnSpeed: 10, timeout: time.Second}
+	return servoConfig{maxAngle: 90, angleScale: 1, minPulse: 1000, centerPulse: 1500, maxPulse: 2000, returnSpeed: 10, timeout: time.Second}
 }
 
 func TestParseObjdir(t *testing.T) {
@@ -97,6 +97,34 @@ func TestSetAngleOnce(t *testing.T) {
 	}
 }
 
+func TestScaleAngle(t *testing.T) {
+	config := testServoConfig()
+	config.angleScale = 2
+	for _, test := range []struct {
+		input float64
+		want  float64
+	}{{15, 30}, {-15, -30}, {60, 90}, {-60, -90}, {0, 0}} {
+		if got := max(-config.maxAngle, min(config.maxAngle, config.scaledAngle(test.input))); got != test.want {
+			t.Errorf("scaled angle %v = %v, want %v", test.input, got, test.want)
+		}
+	}
+	controller := servoController{config: config}
+	angle := 20.0
+	controller.receive(&angle, time.Now())
+	if got := controller.step(time.Now(), 20*time.Millisecond); got != 40 {
+		t.Fatalf("controller applied angle scale incorrectly: got %v, want 40", got)
+	}
+	var pulse uint32
+	setAngleOnce(20, config, func(value uint32) { pulse = value })
+	if pulse != 1722 {
+		t.Fatalf("scaled one-shot pulse = %d, want 1722", pulse)
+	}
+	config.angleScale = -1
+	if got := config.scaledAngle(20); got != -20 {
+		t.Fatalf("negative scale angle = %v, want -20", got)
+	}
+}
+
 func TestServoReturnToCenter(t *testing.T) {
 	for _, target := range []float64{-30, 0, 30, 180} {
 		controller := servoController{config: testServoConfig()}
@@ -142,6 +170,8 @@ func TestInvalidServoConfig(t *testing.T) {
 	for _, change := range []func(*servoConfig){
 		func(config *servoConfig) { config.maxAngle = 0 },
 		func(config *servoConfig) { config.maxAngle = math.Inf(1) },
+		func(config *servoConfig) { config.angleScale = math.NaN() },
+		func(config *servoConfig) { config.angleScale = math.Inf(-1) },
 		func(config *servoConfig) { config.minPulse = 0 },
 		func(config *servoConfig) { config.centerPulse = config.minPulse },
 		func(config *servoConfig) { config.maxPulse = config.centerPulse },

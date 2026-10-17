@@ -17,8 +17,8 @@ import (
 const (
 	servoGPIO    = 18
 	pwmClockHz   = 1000000
-	pwmPeriodUS  = 50000
-	updatePeriod = 50 * time.Millisecond
+	pwmPeriodUS  = 20000
+	updatePeriod = 20 * time.Millisecond
 )
 
 func main() {
@@ -32,7 +32,8 @@ func run() error {
 	dryRun := flag.Bool("dry-run", false, "Log servo positions without accessing GPIO")
 	testSetAngleValue := flag.String("test-set-angle", "", "Set one servo angle and exit without opening the objdir socket")
 	var config servoConfig
-	flag.Float64Var(&config.maxAngle, "max-angle", 90, "Maximum angle from center in either direction (degrees)")
+	flag.Float64Var(&config.maxAngle, "max-angle", 45, "Maximum angle from center in either direction (degrees)")
+	flag.Float64Var(&config.angleScale, "scale-angle", 1, "Multiplier applied to objdir and test angles")
 	flag.IntVar(&config.minPulse, "min-pulse-us", 1000, "Pulse width at negative maximum angle (microseconds)")
 	flag.IntVar(&config.centerPulse, "center-pulse-us", 1500, "Pulse width at center (microseconds)")
 	flag.IntVar(&config.maxPulse, "max-pulse-us", 2000, "Pulse width at positive maximum angle (microseconds)")
@@ -68,12 +69,13 @@ func run() error {
 	}
 	if testSetAngle != nil {
 		setAngleOnce(*testSetAngle, config, writePulse)
-		angle := max(-config.maxAngle, min(config.maxAngle, *testSetAngle))
+		scaledAngle := config.scaledAngle(*testSetAngle)
+		angle := max(-config.maxAngle, min(config.maxAngle, scaledAngle))
 		if *dryRun {
-			log.Printf("test-set-angle=%+.2f pulse=%dus (dry-run)", angle, config.pulse(*testSetAngle))
+			log.Printf("test-set-angle=%+.2f pulse=%dus (dry-run)", angle, config.pulse(scaledAngle))
 			return nil
 		}
-		log.Printf("test-set-angle=%+.2f pulse=%dus; leaving PWM active on GPIO%d", angle, config.pulse(*testSetAngle), servoGPIO)
+		log.Printf("test-set-angle=%+.2f pulse=%dus; leaving PWM active on GPIO%d", angle, config.pulse(scaledAngle), servoGPIO)
 		return rpio.Close()
 	}
 	if cleanupGPIO != nil {

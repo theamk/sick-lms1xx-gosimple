@@ -13,6 +13,9 @@ Zero degrees is the servo's center. Defaults map -90, 0, and +90 degrees to
 1000, 1500, and 2000 microseconds. Out-of-range angles are clamped. Check the
 servo's pulse limits and use `-min-pulse-us`, `-center-pulse-us`,
 `-max-pulse-us`, and `-max-angle` to calibrate before attaching a load.
+Use `-scale-angle` to multiply incoming `objdir` and `-test-set-angle` values
+before clamping to the configured servo range. Its default is `1`; negative
+values reverse direction and zero disables movement from received angles.
 
 `null` input returns gradually to center at 10 degrees/second. A lack of valid
 input for one second does the same. Configure these with `-return-speed` and
