@@ -28,6 +28,7 @@ From the repository root:
 ```sh
 bash servo_rotator/test-rpi.sh -dry-run
 bash servo_rotator/test-rpi.sh
+bash servo_rotator/test-rpi.sh -test-set-angle 30
 ```
 
 The script uses SSH host `rpi-laser` (`RPI_HOST` overrides it), builds an ARMv6
@@ -38,6 +39,10 @@ receiver first. Flags are forwarded, for example:
 ```sh
 bash servo_rotator/test-rpi.sh -return-speed 5 -timeout 2s
 ```
+
+`-test-set-angle` skips socket setup, writes one calibrated pulse, and exits.
+In hardware mode PWM is left active at that pulse for the servo to move/hold;
+use `-dry-run -test-set-angle 30` to inspect the pulse without GPIO.
 
 To test logic locally without GPIO:
 

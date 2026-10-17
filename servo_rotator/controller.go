@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -37,6 +39,21 @@ func (config servoConfig) pulse(angle float64) uint32 {
 		span = float64(config.centerPulse - config.minPulse)
 	}
 	return uint32(math.Round(float64(config.centerPulse) + angle/config.maxAngle*span))
+}
+
+func parseTestAngle(value string) (*float64, error) {
+	if strings.TrimSpace(value) == "" {
+		return nil, nil
+	}
+	angle, err := strconv.ParseFloat(value, 64)
+	if err != nil || math.IsNaN(angle) || math.IsInf(angle, 0) {
+		return nil, fmt.Errorf("test-set-angle must be a finite number of degrees")
+	}
+	return &angle, nil
+}
+
+func setAngleOnce(angle float64, config servoConfig, writePulse func(uint32)) {
+	writePulse(config.pulse(angle))
 }
 
 func parseObjdir(data []byte) (*float64, error) {

@@ -17,8 +17,8 @@ import (
 const (
 	servoGPIO    = 18
 	pwmClockHz   = 1000000
-	pwmPeriodUS  = 20000
-	updatePeriod = 20 * time.Millisecond
+	pwmPeriodUS  = 50000
+	updatePeriod = 50 * time.Millisecond
 )
 
 func main() {
@@ -30,6 +30,7 @@ func main() {
 func run() error {
 	socketName := flag.String("objdir-socket", "/lms1xx/objdir", "Abstract objdir datagram socket (optional @ prefix)")
 	dryRun := flag.Bool("dry-run", false, "Log servo positions without accessing GPIO")
+	testSetAngleValue := flag.String("test-set-angle", "", "Set one servo angle and exit without opening the objdir socket")
 	var config servoConfig
 	flag.Float64Var(&config.maxAngle, "max-angle", 90, "Maximum angle from center in either direction (degrees)")
 	flag.IntVar(&config.minPulse, "min-pulse-us", 1000, "Pulse width at negative maximum angle (microseconds)")
@@ -40,6 +41,43 @@ func run() error {
 	flag.Parse()
 	if err := config.validate(); err != nil {
 		return err
+	}
+	testSetAngle, err := parseTestAngle(*testSetAngleValue)
+	if err != nil {
+		return err
+	}
+
+	writePulse := func(uint32) {}
+	var cleanupGPIO func()
+	if !*dryRun {
+		if os.Geteuid() != 0 {
+			return fmt.Errorf("hardware PWM requires root on the Raspberry Pi; use -dry-run to test without GPIO")
+		}
+		if err := rpio.Open(); err != nil {
+			return fmt.Errorf("open Raspberry Pi GPIO: %w", err)
+		}
+		pin := rpio.Pin(servoGPIO)
+		cleanupGPIO = func() {
+			pin.DutyCycle(0, pwmPeriodUS)
+			pin.Input()
+			rpio.Close()
+		}
+		pin.Pwm()
+		pin.Freq(pwmClockHz)
+		writePulse = func(pulse uint32) { pin.DutyCycle(pulse, pwmPeriodUS) }
+	}
+	if testSetAngle != nil {
+		setAngleOnce(*testSetAngle, config, writePulse)
+		angle := max(-config.maxAngle, min(config.maxAngle, *testSetAngle))
+		if *dryRun {
+			log.Printf("test-set-angle=%+.2f pulse=%dus (dry-run)", angle, config.pulse(*testSetAngle))
+			return nil
+		}
+		log.Printf("test-set-angle=%+.2f pulse=%dus; leaving PWM active on GPIO%d", angle, config.pulse(*testSetAngle), servoGPIO)
+		return rpio.Close()
+	}
+	if cleanupGPIO != nil {
+		defer cleanupGPIO()
 	}
 	if *socketName == "" {
 		return fmt.Errorf("objdir-socket must not be empty")
@@ -53,25 +91,6 @@ func run() error {
 		return fmt.Errorf("listen for objdir: %w", err)
 	}
 	defer receiver.Close()
-
-	writePulse := func(uint32) {}
-	if !*dryRun {
-		if os.Geteuid() != 0 {
-			return fmt.Errorf("hardware PWM requires root on the Raspberry Pi; use -dry-run to test without GPIO")
-		}
-		if err := rpio.Open(); err != nil {
-			return fmt.Errorf("open Raspberry Pi GPIO: %w", err)
-		}
-		pin := rpio.Pin(servoGPIO)
-		defer func() {
-			pin.DutyCycle(0, pwmPeriodUS)
-			pin.Input()
-			rpio.Close()
-		}()
-		pin.Pwm()
-		pin.Freq(pwmClockHz)
-		writePulse = func(pulse uint32) { pin.DutyCycle(pulse, pwmPeriodUS) }
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	updates := make(chan directionUpdate, 1)
@@ -90,7 +109,7 @@ func run() error {
 		}
 	}
 	apply(0)
-	log.Printf("Listening on %s; GPIO18 (physical pin 12), 50 Hz PWM; dry-run=%t", name, *dryRun)
+	log.Printf("Listening on %s; GPIO18 (physical pin 12); dry-run=%t", name, *dryRun)
 	ticker := time.NewTicker(updatePeriod)
 	defer ticker.Stop()
 	previousTick := time.Now()

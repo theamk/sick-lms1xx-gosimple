@@ -58,6 +58,45 @@ func TestServoPulse(t *testing.T) {
 	}
 }
 
+func TestParseTestAngle(t *testing.T) {
+	if angle, err := parseTestAngle(""); err != nil || angle != nil {
+		t.Fatalf("empty test angle = %v, %v; want unset", angle, err)
+	}
+	for _, test := range []struct {
+		value string
+		want  float64
+	}{{"0", 0}, {"30.5", 30.5}, {"-90", -90}} {
+		angle, err := parseTestAngle(test.value)
+		if err != nil || angle == nil || *angle != test.want {
+			t.Errorf("parse test angle %q = %v, %v; want %v", test.value, angle, err, test.want)
+		}
+	}
+	for _, invalid := range []string{"zero", "NaN", "+Inf", "-Inf", "30 degrees"} {
+		if _, err := parseTestAngle(invalid); err == nil {
+			t.Errorf("accepted invalid test angle %q", invalid)
+		}
+	}
+}
+
+func TestSetAngleOnce(t *testing.T) {
+	config := testServoConfig()
+	for _, test := range []struct {
+		angle float64
+		want  uint32
+	}{{-180, 1000}, {-30, 1333}, {0, 1500}, {30, 1667}, {180, 2000}} {
+		calls := 0
+		setAngleOnce(test.angle, config, func(pulse uint32) {
+			calls++
+			if pulse != test.want {
+				t.Errorf("angle %v generated pulse %d, want %d", test.angle, pulse, test.want)
+			}
+		})
+		if calls != 1 {
+			t.Errorf("angle %v generated %d pulses, want one", test.angle, calls)
+		}
+	}
+}
+
 func TestServoReturnToCenter(t *testing.T) {
 	for _, target := range []float64{-30, 0, 30, 180} {
 		controller := servoController{config: testServoConfig()}
