@@ -1,0 +1,13 @@
+[Unit]
+Description=SICK LMS1xx servo rotator
+After=network.target sick-lms1xx-gosimple.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/servo-rotator
+User=root
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
