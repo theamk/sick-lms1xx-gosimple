@@ -8,9 +8,9 @@ servounit=servo_rotator/servo-rotator.service
 set -e -u -o pipefail -x
 env GOOS=linux GOARCH=arm GOARM=6 go build -o "$binfile" .
 env CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=6 go build -o "$servofile" ./servo_rotator
-tar cf - "$binfile" "$servofile" "$unit" "$servounit" roi.json | ssh "$host" "
+tar czf - "$binfile" "$servofile" "$unit" "$servounit" roi.json | ssh "$host" "
     set -e -u -x
-    cd /tmp && tar xf -
+    cd /tmp && tar xzf -
     sudo systemctl stop $unit || true
     sudo systemctl stop servo-rotator.service || true
     sudo install -m 755 $binfile /usr/local/bin/sick-lms1xx-gosimple

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SICK LMS1xx Scan View</title>
+  <title>sick-lms1xx-gosimple</title>
   <style>
     :root { color-scheme: light; --ink: #202522; --line: #d3dbd5; --accent: #22673d; }
     * { box-sizing: border-box; }
@@ -34,16 +34,16 @@
     main { position: relative; min-width: 0; min-height: 0; }
     .channel { position: absolute; top: 14px; left: 20px; font-size: 12px; color: var(--accent); pointer-events: none; }
     canvas { display: block; width: 100%; height: 100%; }
-    @media (max-width: 600px) { header { padding: 12px; } .channel { left: 12px; top: 10px; } .roi-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; } }
+    @media (max-width: 600px) { header { padding: 12px; } .channel { left: 12px; top: 10px; } .roi-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; } .summary-label { display: none; } }
   </style>
 </head>
 <body>
   <header>
     <div class="heading">
-      <h1>SICK LMS1xx</h1>
+      <h1>sick-lms1xx-gosimple</h1>
       <div class="controls">
         <label><input id="roi-only" type="checkbox">ROI only</label>
-        <label>objdir <select id="objdir-mode" disabled>
+        <label><span class="summary-label">objdir</span><select id="objdir-mode" aria-label="objdir" disabled>
           <option value="auto">auto</option>
           <option value="none">none</option>
           <option value="min">min</option>
@@ -301,7 +301,10 @@
           objdirMode.value = scan.objdir_mode;
           updateROIControls();
           drawPolar();
-          status.textContent = `Scan ${scan.Meta.ScanCounter}`;
+          const scanLabel = document.createElement('span');
+          scanLabel.className = 'summary-label';
+          scanLabel.textContent = 'Scan ';
+          status.replaceChildren(scanLabel, String(scan.Meta.ScanCounter));
         } catch {
           status.textContent = 'Invalid scan data';
           connection.close();
