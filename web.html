@@ -14,6 +14,7 @@
     #status { color: var(--accent); font-size: 12px; }
     .controls { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; font-size: 12px; }
     .controls label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+    #objdir-mode { max-width: 100%; padding: 3px 5px; border: 1px solid var(--line); border-radius: 3px; color: var(--ink); background: #f7f9f7; font: inherit; }
     header:not(:has(#details:checked)) :is(.roi-controls, #meta, #save-result) { display: none; }
     #save-roi { height: 30px; padding: 0 4px; border: 1px solid var(--line); border-radius: 3px; color: var(--ink); background: #f7f9f7; font: 11px "DejaVu Sans Mono", monospace; cursor: pointer; }
     #save-roi:hover:not(:disabled) { border-color: var(--accent); background: #e5eee8; }
@@ -42,6 +43,12 @@
       <h1>SICK LMS1xx</h1>
       <div class="controls">
         <label><input id="roi-only" type="checkbox">ROI only</label>
+        <label>objdir <select id="objdir-mode" disabled>
+          <option value="auto">auto</option>
+          <option value="none">none</option>
+          <option value="min">min</option>
+          <option value="max">max</option>
+        </select></label>
         <label><input id="details" type="checkbox" aria-controls="roi-controls meta save-result">Details</label>
         <span id="save-result" role="status"></span>
         <span id="status" role="status">Connecting</span>
@@ -82,6 +89,7 @@
     const canvas = document.getElementById('polar');
     const context = canvas.getContext('2d');
     const roiOnly = document.getElementById('roi-only');
+    const objdirMode = document.getElementById('objdir-mode');
     const channelLabel = document.getElementById('channel-label');
     const adjustmentButtons = Array.from(document.querySelectorAll('[data-command]'));
     const saveButton = document.getElementById('save-roi');
@@ -97,6 +105,7 @@
 
     function updateROIControls() {
       const connected = socket && socket.readyState === WebSocket.OPEN && roi;
+      objdirMode.disabled = !connected;
       saveButton.disabled = !connected || saving;
       for (const button of adjustmentButtons) {
         let disabled = !connected;
@@ -116,6 +125,12 @@
         }
       }
     }
+
+    objdirMode.addEventListener('change', () => {
+      if (socket && socket.readyState === WebSocket.OPEN) {
+        socket.send(`objdir:${objdirMode.value}`);
+      }
+    });
 
     for (const button of adjustmentButtons) {
       button.addEventListener('click', () => {
@@ -283,6 +298,7 @@
           roi = scan.ROI;
           roiIndices = new Set(scan.ROIIndices);
           objdir = scan.objdir;
+          objdirMode.value = scan.objdir_mode;
           updateROIControls();
           drawPolar();
           status.textContent = `Scan ${scan.Meta.ScanCounter}`;

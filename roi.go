@@ -121,3 +121,18 @@ func (roi ROI) objectDirection(channel ScanChannel, indices []int) *float64 {
 	}
 	return &median
 }
+
+func (roi ROI) directionForMode(mode string, channel ScanChannel, indices []int) *float64 {
+	switch mode {
+	case "none":
+		return nil
+	case "min", "max":
+		angle := math.Atan2(roi.W/2, roi.R0) * 180 / math.Pi
+		if mode == "min" {
+			angle = -angle
+		}
+		return &angle
+	default:
+		return roi.objectDirection(channel, indices)
+	}
+}

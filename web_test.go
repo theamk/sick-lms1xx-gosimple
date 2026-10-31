@@ -183,6 +183,121 @@ func TestObjectDirection(t *testing.T) {
 	}
 }
 
+func TestManualObjectDirection(t *testing.T) {
+	channel := ScanChannel{StartAngleDegrees: 89, AngularStepDegrees: 1}
+	indices := []int{0, 1, 2}
+	roi := ROI{Theta: 90, R0: 1, R1: 3, W: 2}
+	for _, test := range []struct {
+		mode string
+		want float64
+	}{{"auto", 0}, {"min", -45}, {"max", 45}} {
+		got := roi.directionForMode(test.mode, channel, indices)
+		if got == nil || math.Abs(*got-test.want) > 1e-9 {
+			t.Fatalf("%s direction = %v, want %v", test.mode, got, test.want)
+		}
+	}
+	if roi.directionForMode("none", channel, indices) != nil {
+		t.Fatal("none mode returned an object direction")
+	}
+	if roi.directionForMode("auto", channel, indices[:2]) != nil {
+		t.Fatal("auto mode bypassed the reading-count threshold")
+	}
+	if got := roi.directionForMode("max", channel, nil); got == nil || math.Abs(*got-45) > 1e-9 {
+		t.Fatal("manual mode incorrectly depends on ROI readings")
+	}
+	roi.R0 = 0
+	if got := roi.directionForMode("max", channel, nil); got == nil || *got != 90 {
+		t.Fatalf("ROI starting at origin should have a 90-degree limit, got %v", got)
+	}
+}
+
+func TestObjdirModeRefresh(t *testing.T) {
+	view := newScanView(ROI{Theta: 90, R0: 1, R1: 3, W: 2})
+	scan := &ScanData{DIST1: ScanChannel{ScaleFactor: 1, StartAngleDegrees: 89, AngularStepDegrees: 1, Data: []uint16{1500, 1500, 1500}}}
+	original := view.publish(scan)
+	if original.ObjDirMode != "auto" || original.ObjDir == nil || *original.ObjDir != 0 {
+		t.Fatal("auto was not the default mode")
+	}
+	if !view.setObjdirMode("none") || view.latest.ObjDir != nil {
+		t.Fatal("none mode did not refresh cached direction")
+	}
+	if !view.setObjdirMode("max") || view.latest.ObjDir == nil || math.Abs(*view.latest.ObjDir-45) > 1e-9 {
+		t.Fatal("max mode did not refresh cached direction")
+	}
+	view.adjustROI("w+")
+	want := math.Atan2(2.05/2, 1) * 180 / math.Pi
+	if view.latest.ObjDirMode != "max" || view.latest.ObjDir == nil || math.Abs(*view.latest.ObjDir-want) > 1e-9 {
+		t.Fatal("manual angle did not follow ROI edits")
+	}
+	if got := view.publish(scan); got.ObjDirMode != "max" || got.ObjDir == nil || math.Abs(*got.ObjDir-want) > 1e-9 {
+		t.Fatal("new scan lost the selected mode")
+	}
+	if view.setObjdirMode("invalid") || view.objdirMode != "max" {
+		t.Fatal("invalid mode changed server state")
+	}
+	view.setObjdirMode("auto")
+	if view.latest.ObjDir == nil || *view.latest.ObjDir != 0 || original.ObjDirMode != "auto" || *original.ObjDir != 0 {
+		t.Fatal("auto mode was not restored or an old message was mutated")
+	}
+}
+
+func TestWebSocketObjdirModes(t *testing.T) {
+	view := newScanView(ROI{Theta: 90, R0: 1, R1: 3, W: 2})
+	view.publish(&ScanData{DIST1: ScanChannel{ScaleFactor: 1, StartAngleDegrees: 89, AngularStepDegrees: 1, Data: []uint16{1500, 1500, 1500}}})
+	server := httptest.NewServer(view.handler())
+	defer server.Close()
+	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws"
+	conn, _, err := websocket.DefaultDialer.Dial(url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	request := func(mode string, direction *float64) {
+		t.Helper()
+		if err := conn.WriteMessage(websocket.TextMessage, []byte("scan")); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.WriteMessage(websocket.TextMessage, []byte("objdir:"+mode)); err != nil {
+			t.Fatal(err)
+		}
+		var message scanMessage
+		if err := conn.ReadJSON(&message); err != nil {
+			t.Fatal(err)
+		}
+		if message.ObjDirMode != mode || (message.ObjDir == nil) != (direction == nil) {
+			t.Fatalf("unexpected %s response: %+v", mode, message)
+		}
+		if direction != nil && math.Abs(*message.ObjDir-*direction) > 1e-9 {
+			t.Fatalf("mode %s direction = %v, want %v", mode, *message.ObjDir, *direction)
+		}
+	}
+	zero, minimum, maximum := 0.0, -45.0, 45.0
+	request("auto", &zero)
+	request("none", nil)
+	request("min", &minimum)
+	request("max", &maximum)
+	request("auto", &zero)
+	request("max", &maximum)
+	peer, _, err := websocket.DefaultDialer.Dial(url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	if err := peer.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.WriteMessage(websocket.TextMessage, []byte("scan")); err != nil {
+		t.Fatal(err)
+	}
+	var shared scanMessage
+	if err := peer.ReadJSON(&shared); err != nil || shared.ObjDirMode != "max" || shared.ObjDir == nil || math.Abs(*shared.ObjDir-45) > 1e-9 {
+		t.Fatalf("selected mode was not shared with second client: %+v, %v", shared, err)
+	}
+}
+
 func TestScanMessageObjectDirection(t *testing.T) {
 	view := newScanView(ROI{Theta: 90, R0: 0.5, R1: 2, W: 1})
 	view.publish(&ScanData{DIST1: ScanChannel{ScaleFactor: 1, StartAngleDegrees: 89, AngularStepDegrees: 1, Data: []uint16{1000, 1000, 1000, 0}}})

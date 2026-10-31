@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"math"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,13 +20,14 @@ type scanMessage struct {
 	ROI        ROI
 	ROIIndices []int
 	ObjDir     *float64 `json:"objdir"`
+	ObjDirMode string   `json:"objdir_mode"`
 }
 
-func makeScanMessage(scan *ScanData, roi ROI) *scanMessage {
+func makeScanMessage(scan *ScanData, roi ROI, mode string) *scanMessage {
 	indices := roi.indices(scan.DIST1)
 	return &scanMessage{
 		ScanData: scan, ROI: roi, ROIIndices: indices,
-		ObjDir: roi.objectDirection(scan.DIST1, indices),
+		ObjDir: roi.directionForMode(mode, scan.DIST1, indices), ObjDirMode: mode,
 	}
 }
 
@@ -35,16 +37,17 @@ type roiSaveResult struct {
 }
 
 type scanView struct {
-	mu      sync.Mutex
-	roi     ROI
-	roiPath string
-	latest  *scanMessage
-	version uint64
-	changed chan struct{}
+	mu         sync.Mutex
+	roi        ROI
+	roiPath    string
+	objdirMode string
+	latest     *scanMessage
+	version    uint64
+	changed    chan struct{}
 }
 
 func newScanView(roi ROI) *scanView {
-	return &scanView{roi: roi, roiPath: "roi.json", changed: make(chan struct{})}
+	return &scanView{roi: roi, roiPath: "roi.json", objdirMode: "auto", changed: make(chan struct{})}
 }
 
 func (view *scanView) saveROI() error {
@@ -56,7 +59,7 @@ func (view *scanView) saveROI() error {
 func (view *scanView) publish(scan *ScanData) *scanMessage {
 	view.mu.Lock()
 	defer view.mu.Unlock()
-	view.latest = makeScanMessage(scan, view.roi)
+	view.latest = makeScanMessage(scan, view.roi, view.objdirMode)
 	view.version++
 	close(view.changed)
 	view.changed = make(chan struct{})
@@ -96,7 +99,26 @@ func (view *scanView) adjustROI(command string) bool {
 	view.roi = roi
 	if view.latest != nil {
 		scan := view.latest.ScanData
-		view.latest = makeScanMessage(scan, roi)
+		view.latest = makeScanMessage(scan, roi, view.objdirMode)
+		view.version++
+		close(view.changed)
+		view.changed = make(chan struct{})
+	}
+	return true
+}
+
+func (view *scanView) setObjdirMode(mode string) bool {
+	if mode != "auto" && mode != "none" && mode != "min" && mode != "max" {
+		return false
+	}
+	view.mu.Lock()
+	defer view.mu.Unlock()
+	if mode == view.objdirMode {
+		return true
+	}
+	view.objdirMode = mode
+	if view.latest != nil {
+		view.latest = makeScanMessage(view.latest.ScanData, view.roi, mode)
 		view.version++
 		close(view.changed)
 		view.changed = make(chan struct{})
@@ -172,11 +194,13 @@ func (view *scanView) serveWebSocket(response http.ResponseWriter, request *http
 						return
 					}
 					continue
+				} else if mode, ok := strings.CutPrefix(string(message), "objdir:"); ok && view.setObjdirMode(mode) {
+					continue
 				} else if view.adjustROI(string(message)) {
 					continue
 				}
 			}
-			conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "expected scan, ROI adjustment, or save"), time.Now().Add(time.Second))
+			conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "invalid scan, ROI, save, or objdir command"), time.Now().Add(time.Second))
 			return
 		}
 	}()
