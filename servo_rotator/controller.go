@@ -91,6 +91,8 @@ type servoController struct {
 	angle    float64
 	target   *float64
 	received time.Time
+	ledMode  int
+	ledSince time.Time
 }
 
 func (controller *servoController) receive(target *float64, now time.Time) {
@@ -111,4 +113,26 @@ func (controller *servoController) step(now time.Time, elapsed time.Duration) fl
 		controller.angle = min(0, controller.angle+step)
 	}
 	return controller.angle
+}
+
+func (controller *servoController) leds(now time.Time) (bool, bool) {
+	mode := 0
+	if controller.target != nil && now.Sub(controller.received) < controller.config.timeout {
+		mode = 1
+	} else if controller.angle != 0 {
+		mode = 2
+	}
+	if mode != controller.ledMode {
+		controller.ledMode = mode
+		controller.ledSince = now
+	}
+	elapsed := max(time.Duration(0), now.Sub(controller.ledSince))
+	switch mode {
+	case 1:
+		return true, elapsed%(125*time.Millisecond) < 62500*time.Microsecond
+	case 2:
+		return elapsed%(250*time.Millisecond) < 125*time.Millisecond, false
+	default:
+		return false, false
+	}
 }

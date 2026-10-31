@@ -21,6 +21,14 @@ values reverse direction and zero disables movement from received angles.
 input for one second does the same. Configure these with `-return-speed` and
 `-timeout`. PWM stops when the app exits.
 
+LED driver inputs use active-high **BCM GPIO4 (physical pin 7)** for LED1 and
+**BCM GPIO17 (physical pin 11)** for LED2. During valid non-null objdir tracking,
+LED1 stays on and LED2 blinks at 8 Hz. While returning to center after null or
+timeout, LED1 blinks at 4 Hz and LED2 is off. Once centered, both are off.
+Blinking uses a 50% duty cycle and is not reset by repeated tracking messages.
+Both LEDs are switched off on normal shutdown. `-dry-run` logs LED changes;
+`-test-set-angle` does not configure the LED pins.
+
 Power the servo from a suitable external supply with a common ground to the Pi.
 Do not power it from a GPIO output or the Pi's 3.3 V rail.
 

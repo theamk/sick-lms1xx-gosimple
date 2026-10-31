@@ -16,9 +16,12 @@ import (
 
 const (
 	servoGPIO    = 18
+	led1GPIO     = 4
+	led2GPIO     = 17
 	pwmClockHz   = 1000000
 	pwmPeriodUS  = 20000
 	updatePeriod = 20 * time.Millisecond
+	ledPeriod    = 12500 * time.Microsecond
 )
 
 func main() {
@@ -93,12 +96,48 @@ func run() error {
 		return fmt.Errorf("listen for objdir: %w", err)
 	}
 	defer receiver.Close()
+	writeLEDs := func(bool, bool) {}
+	if !*dryRun {
+		led1 := rpio.Pin(led1GPIO)
+		led2 := rpio.Pin(led2GPIO)
+		led1.Low()
+		led2.Low()
+		led1.Output()
+		led2.Output()
+		defer func() {
+			led1.Low()
+			led2.Low()
+		}()
+		writeLEDs = func(first, second bool) {
+			if first {
+				led1.High()
+			} else {
+				led1.Low()
+			}
+			if second {
+				led2.High()
+			} else {
+				led2.Low()
+			}
+		}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	updates := make(chan directionUpdate, 1)
 	readResult := make(chan error, 1)
 	go func() { readResult <- receiveDirections(ctx, receiver, updates) }()
 	controller := servoController{config: config}
+	var previousLED1, previousLED2 bool
+	applyLEDs := func(now time.Time) {
+		first, second := controller.leds(now)
+		if first != previousLED1 || second != previousLED2 {
+			writeLEDs(first, second)
+			previousLED1, previousLED2 = first, second
+			if *dryRun {
+				log.Printf("LED1=%t LED2=%t", first, second)
+			}
+		}
+	}
 	var previousPulse uint32
 	apply := func(angle float64) {
 		pulse := config.pulse(angle)
@@ -114,6 +153,8 @@ func run() error {
 	log.Printf("Listening on %s; GPIO18 (physical pin 12); dry-run=%t", name, *dryRun)
 	ticker := time.NewTicker(updatePeriod)
 	defer ticker.Stop()
+	ledTicker := time.NewTicker(ledPeriod)
+	defer ledTicker.Stop()
 	previousTick := time.Now()
 	for {
 		select {
@@ -126,10 +167,14 @@ func run() error {
 			return err
 		case update := <-updates:
 			controller.receive(update.angle, update.received)
+			applyLEDs(time.Now())
+		case <-ledTicker.C:
+			applyLEDs(time.Now())
 		case now := <-ticker.C:
 			elapsed := min(now.Sub(previousTick), 100*time.Millisecond)
 			previousTick = now
 			apply(controller.step(now, elapsed))
+			applyLEDs(time.Now())
 		}
 	}
 }

@@ -166,6 +166,66 @@ func TestServoTimeout(t *testing.T) {
 	}
 }
 
+func TestServoLEDs(t *testing.T) {
+	controller := servoController{config: testServoConfig()}
+	now := time.Now()
+	assertLEDs := func(at time.Time, want1, want2 bool) {
+		t.Helper()
+		first, second := controller.leds(at)
+		if first != want1 || second != want2 {
+			t.Fatalf("LEDs at %v: got %t/%t, want %t/%t", at.Sub(now), first, second, want1, want2)
+		}
+	}
+	assertLEDs(now, false, false)
+	angle := 30.0
+	controller.receive(&angle, now)
+	controller.step(now, updatePeriod)
+	assertLEDs(now, true, true)
+	assertLEDs(now.Add(62500*time.Microsecond-time.Nanosecond), true, true)
+	assertLEDs(now.Add(62500*time.Microsecond), true, false)
+	controller.receive(&angle, now.Add(100*time.Millisecond))
+	assertLEDs(now.Add(125*time.Millisecond), true, true)
+	assertLEDs(now.Add(187500*time.Microsecond), true, false)
+
+	lost := now.Add(200 * time.Millisecond)
+	controller.receive(nil, lost)
+	assertLEDs(lost, true, false)
+	assertLEDs(lost.Add(125*time.Millisecond-time.Nanosecond), true, false)
+	assertLEDs(lost.Add(125*time.Millisecond), false, false)
+	assertLEDs(lost.Add(250*time.Millisecond), true, false)
+	controller.step(lost.Add(3*time.Second), 3*time.Second)
+	assertLEDs(lost.Add(3*time.Second), false, false)
+
+	angle = 0
+	found := lost.Add(4 * time.Second)
+	controller.receive(&angle, found)
+	controller.step(found, updatePeriod)
+	assertLEDs(found, true, true)
+	controller.receive(nil, found)
+	assertLEDs(found, false, false)
+}
+
+func TestServoLEDTimeout(t *testing.T) {
+	controller := servoController{config: testServoConfig()}
+	now := time.Now()
+	angle := -10.0
+	controller.receive(&angle, now)
+	controller.step(now, updatePeriod)
+	controller.leds(now)
+	lost := now.Add(controller.config.timeout)
+	controller.step(lost, updatePeriod)
+	if first, second := controller.leds(lost); !first || second {
+		t.Fatalf("timeout did not enter LED1 centering blink: %t/%t", first, second)
+	}
+	if first, second := controller.leds(lost.Add(125 * time.Millisecond)); first || second {
+		t.Fatalf("centering blink did not turn off at half-period: %t/%t", first, second)
+	}
+	controller.step(lost.Add(time.Second), time.Second)
+	if first, second := controller.leds(lost.Add(time.Second)); first || second {
+		t.Fatalf("LEDs remained on after centering: %t/%t", first, second)
+	}
+}
+
 func TestInvalidServoConfig(t *testing.T) {
 	for _, change := range []func(*servoConfig){
 		func(config *servoConfig) { config.maxAngle = 0 },
