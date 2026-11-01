@@ -166,6 +166,7 @@ func run() error {
 			}
 			return err
 		case update := <-updates:
+			controller.offset = update.offset
 			controller.receive(update.angle, update.received)
 			applyLEDs(time.Now())
 		case <-ledTicker.C:
@@ -181,6 +182,7 @@ func run() error {
 
 type directionUpdate struct {
 	angle    *float64
+	offset   float64
 	received time.Time
 }
 
@@ -195,12 +197,12 @@ func receiveDirections(ctx context.Context, receiver *net.UnixConn, updates chan
 			log.Print("Ignoring oversized objdir datagram")
 			continue
 		}
-		angle, err := parseObjdir(buffer[:count])
+		angle, offset, err := parseServoMessage(buffer[:count])
 		if err != nil {
 			log.Printf("Ignoring invalid objdir datagram: %v", err)
 			continue
 		}
-		update := directionUpdate{angle: angle, received: time.Now()}
+		update := directionUpdate{angle: angle, offset: offset, received: time.Now()}
 		select {
 		case updates <- update:
 		case <-ctx.Done():

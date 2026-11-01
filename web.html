@@ -16,17 +16,17 @@
     .controls label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
     #objdir-mode { max-width: 100%; padding: 3px 5px; border: 1px solid var(--line); border-radius: 3px; color: var(--ink); background: #f7f9f7; font: inherit; }
     header:not(:has(#details:checked)) :is(.roi-controls, #meta, #save-result) { display: none; }
-    #save-roi { height: 30px; padding: 0 4px; border: 1px solid var(--line); border-radius: 3px; color: var(--ink); background: #f7f9f7; font: 11px "DejaVu Sans Mono", monospace; cursor: pointer; }
+    #save-roi { height: 26px; padding: 0 10px; border: 1px solid var(--line); border-radius: 3px; color: var(--ink); background: #f7f9f7; font: 11px "DejaVu Sans Mono", monospace; cursor: pointer; }
     #save-roi:hover:not(:disabled) { border-color: var(--accent); background: #e5eee8; }
     #save-roi:disabled { opacity: 0.4; cursor: default; }
     #save-result { font-size: 11px; overflow-wrap: anywhere; }
     #save-result[data-error="true"] { color: #ba315f; }
     input[type="checkbox"] { margin: 0; accent-color: #087d67; }
-    .roi-controls { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; max-width: 640px; margin-top: 12px; }
-    .roi-control { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
-    .roi-width { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-    .roi-control output { grid-column: 1 / -1; font-size: 11px; overflow-wrap: anywhere; }
-    .roi-control button { min-width: 0; height: 30px; padding: 0 4px; border: 1px solid var(--line); border-radius: 3px; color: var(--ink); background: #f7f9f7; font: 11px "DejaVu Sans Mono", monospace; cursor: pointer; }
+    .roi-controls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; max-width: 640px; margin-top: 12px; }
+    .roi-control { display: grid; grid-template-columns: minmax(0, 1fr) 22px 22px; align-items: center; gap: 3px; min-height: 32px; }
+    .roi-save { display: flex; align-items: center; }
+    .roi-control output { font-size: 11px; overflow-wrap: anywhere; }
+    .roi-control button { min-width: 0; height: 26px; padding: 0; border: 1px solid var(--line); border-radius: 3px; color: var(--ink); background: #f7f9f7; font: 12px "DejaVu Sans Mono", monospace; cursor: pointer; }
     .roi-control button:hover:not(:disabled) { background: #e5eee8; border-color: var(--accent); }
     .roi-control button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     .roi-control button:disabled { opacity: 0.4; cursor: default; }
@@ -34,7 +34,7 @@
     main { position: relative; min-width: 0; min-height: 0; }
     .channel { position: absolute; top: 14px; left: 20px; font-size: 12px; color: var(--accent); pointer-events: none; }
     canvas { display: block; width: 100%; height: 100%; }
-    @media (max-width: 600px) { header { padding: 12px; } .channel { left: 12px; top: 10px; } .roi-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; } .summary-label { display: none; } }
+    @media (max-width: 600px) { header { padding: 12px; } .channel { left: 12px; top: 10px; } .roi-control output { font-size: 10px; } .summary-label { display: none; } }
   </style>
 </head>
 <body>
@@ -57,23 +57,30 @@
     <div id="roi-controls" class="roi-controls" aria-label="ROI adjustments">
       <div class="roi-control">
         <output id="roi-theta">theta: --</output>
-        <button type="button" data-command="theta-" title="Decrease theta by 1 degree" disabled>theta-</button>
-        <button type="button" data-command="theta+" title="Increase theta by 1 degree" disabled>theta+</button>
+        <button type="button" data-command="theta-" aria-label="theta-" title="Decrease theta by 1 degree" disabled>-</button>
+        <button type="button" data-command="theta+" aria-label="theta+" title="Increase theta by 1 degree" disabled>+</button>
       </div>
       <div class="roi-control">
         <output id="roi-r0">r0: --</output>
-        <button type="button" data-command="r0-" title="Decrease inner radius by 0.05 m" disabled>r0-</button>
-        <button type="button" data-command="r0+" title="Increase inner radius by 0.05 m" disabled>r0+</button>
+        <button type="button" data-command="r0-" aria-label="r0-" title="Decrease inner radius by 0.05 m" disabled>-</button>
+        <button type="button" data-command="r0+" aria-label="r0+" title="Increase inner radius by 0.05 m" disabled>+</button>
       </div>
       <div class="roi-control">
         <output id="roi-r1">r1: --</output>
-        <button type="button" data-command="r1-" title="Decrease outer radius by 0.05 m" disabled>r1-</button>
-        <button type="button" data-command="r1+" title="Increase outer radius by 0.05 m" disabled>r1+</button>
+        <button type="button" data-command="r1-" aria-label="r1-" title="Decrease outer radius by 0.05 m" disabled>-</button>
+        <button type="button" data-command="r1+" aria-label="r1+" title="Increase outer radius by 0.05 m" disabled>+</button>
       </div>
-      <div class="roi-control roi-width">
+      <div class="roi-control">
         <output id="roi-w">w: --</output>
-        <button type="button" data-command="w-" title="Decrease width by 0.05 m" disabled>w-</button>
-        <button type="button" data-command="w+" title="Increase width by 0.05 m" disabled>w+</button>
+        <button type="button" data-command="w-" aria-label="w-" title="Decrease width by 0.05 m" disabled>-</button>
+        <button type="button" data-command="w+" aria-label="w+" title="Increase width by 0.05 m" disabled>+</button>
+      </div>
+      <div class="roi-control">
+        <output id="roi-offset">offset: --</output>
+        <button type="button" data-command="offset-" aria-label="offset-" title="Decrease servo offset by 1 degree" disabled>-</button>
+        <button type="button" data-command="offset+" aria-label="offset+" title="Increase servo offset by 1 degree" disabled>+</button>
+      </div>
+      <div class="roi-save">
         <button id="save-roi" type="button" title="Save current ROI to roi.json" disabled>Save</button>
       </div>
     </div>
@@ -99,6 +106,7 @@
     let roi;
     let roiIndices = new Set();
     let objdir = null;
+    let offset = 0;
     let stopped = false;
     let socket;
     let retry;
@@ -119,9 +127,10 @@
         button.disabled = disabled;
       }
       if (roi) {
-        document.getElementById('roi-theta').textContent = `theta: ${Number(roi.theta.toFixed(2))}\u00b0`;
+        document.getElementById('roi-theta').textContent = `theta:${Number(roi.theta.toFixed(2))}\u00b0`;
+        document.getElementById('roi-offset').textContent = `offset:${Number(offset.toFixed(2))}\u00b0`;
         for (const field of ['r0', 'r1', 'w']) {
-          document.getElementById(`roi-${field}`).textContent = `${field}: ${roi[field].toFixed(2)} m`;
+          document.getElementById(`roi-${field}`).textContent = `${field}:${roi[field].toFixed(2)}m`;
         }
       }
     }
@@ -298,6 +307,7 @@
           roi = scan.ROI;
           roiIndices = new Set(scan.ROIIndices);
           objdir = scan.objdir;
+          offset = scan.offset ?? 0;
           objdirMode.value = scan.objdir_mode;
           updateROIControls();
           drawPolar();

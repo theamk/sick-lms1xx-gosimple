@@ -65,30 +65,45 @@ func (config servoConfig) scaledAngle(angle float64) float64 {
 }
 
 func parseObjdir(data []byte) (*float64, error) {
+	angle, _, err := parseServoMessage(data)
+	return angle, err
+}
+
+func parseServoMessage(data []byte) (*float64, float64, error) {
 	var message map[string]json.RawMessage
 	if err := json.Unmarshal(data, &message); err != nil {
-		return nil, fmt.Errorf("decode objdir: %w", err)
+		return nil, 0, fmt.Errorf("decode objdir: %w", err)
 	}
 	raw, ok := message["objdir"]
 	if !ok {
-		return nil, fmt.Errorf("message is missing objdir")
+		return nil, 0, fmt.Errorf("message is missing objdir")
+	}
+	var offset float64
+	if rawOffset, ok := message["offset"]; ok {
+		if err := json.Unmarshal(rawOffset, &offset); err != nil || bytes.Equal(bytes.TrimSpace(rawOffset), []byte("null")) {
+			return nil, 0, fmt.Errorf("offset must be a finite number of degrees")
+		}
+		if math.IsNaN(offset) || math.IsInf(offset, 0) {
+			return nil, 0, fmt.Errorf("offset must be a finite number of degrees")
+		}
 	}
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		return nil, nil
+		return nil, offset, nil
 	}
 	var angle float64
 	if err := json.Unmarshal(raw, &angle); err != nil {
-		return nil, fmt.Errorf("decode objdir angle: %w", err)
+		return nil, 0, fmt.Errorf("decode objdir angle: %w", err)
 	}
 	if math.IsNaN(angle) || math.IsInf(angle, 0) {
-		return nil, fmt.Errorf("objdir angle must be finite")
+		return nil, 0, fmt.Errorf("objdir angle must be finite")
 	}
-	return &angle, nil
+	return &angle, offset, nil
 }
 
 type servoController struct {
 	config   servoConfig
 	angle    float64
+	offset   float64
 	target   *float64
 	received time.Time
 	ledMode  int
@@ -102,24 +117,32 @@ func (controller *servoController) receive(target *float64, now time.Time) {
 
 func (controller *servoController) step(now time.Time, elapsed time.Duration) float64 {
 	if controller.target != nil && now.Sub(controller.received) < controller.config.timeout {
-		angle := controller.config.scaledAngle(*controller.target)
+		angle := controller.config.scaledAngle(*controller.target) + controller.offset
 		controller.angle = max(-controller.config.maxAngle, min(controller.config.maxAngle, angle))
 		return controller.angle
 	}
 	step := controller.config.returnSpeed * max(0, elapsed.Seconds())
-	if controller.angle > 0 {
-		controller.angle = max(0, controller.angle-step)
+	center := controller.centerAngle()
+	if controller.angle > center {
+		controller.angle = max(center, controller.angle-step)
 	} else {
-		controller.angle = min(0, controller.angle+step)
+		controller.angle = min(center, controller.angle+step)
+	}
+	if math.Abs(controller.angle-center) < 1e-9 {
+		controller.angle = center
 	}
 	return controller.angle
+}
+
+func (controller *servoController) centerAngle() float64 {
+	return max(-controller.config.maxAngle, min(controller.config.maxAngle, controller.offset))
 }
 
 func (controller *servoController) leds(now time.Time) (bool, bool) {
 	mode := 0
 	if controller.target != nil && now.Sub(controller.received) < controller.config.timeout {
 		mode = 1
-	} else if controller.angle != 0 {
+	} else if controller.angle != controller.centerAngle() {
 		mode = 2
 	}
 	if mode != controller.ledMode {

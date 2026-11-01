@@ -360,6 +360,50 @@ func TestLoadROI(t *testing.T) {
 	}
 }
 
+func TestCalibrationSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "roi.json")
+	settings := roiSettings{ROI: ROI{Theta: 90, R0: 0.5, R1: 2, W: 1}, Offset: -3.5}
+	if err := saveROISettings(path, settings); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := loadROISettings(path)
+	if err != nil || loaded != settings {
+		t.Fatalf("calibration did not round-trip: %+v, %v", loaded, err)
+	}
+	if err := os.WriteFile(path, []byte(`{"theta":90,"r0":0.5,"r1":2,"w":1}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = loadROISettings(path)
+	if err != nil || loaded.Offset != 0 {
+		t.Fatalf("old configuration did not default offset to zero: %+v, %v", loaded, err)
+	}
+	view := newScanView(settings.ROI)
+	view.roiPath = path
+	view.offset = settings.Offset
+	scan := &ScanData{DIST1: ScanChannel{ScaleFactor: 1, StartAngleDegrees: 89, AngularStepDegrees: 1, Data: []uint16{1000, 1000, 1000}}}
+	before := view.publish(scan)
+	view.adjustROI("offset+")
+	after, _, err := view.next(context.Background(), 0)
+	if err != nil || after.Offset != -2.5 || after.ObjDir == nil || *after.ObjDir != 0 || after.ROI != before.ROI {
+		t.Fatalf("offset changed objdir/ROI instead of calibration: %+v, %v", after, err)
+	}
+	if before.Offset != -3.5 {
+		t.Fatal("offset edit mutated old scan message")
+	}
+	view.setObjdirMode("none")
+	after = view.publish(scan)
+	if after.ObjDir != nil || after.Offset != -2.5 {
+		t.Fatal("null objdir lost calibration")
+	}
+	if err := view.saveROI(); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = loadROISettings(path)
+	if err != nil || loaded.Offset != -2.5 {
+		t.Fatalf("Save did not persist edited offset: %+v, %v", loaded, err)
+	}
+}
+
 func TestScanWebSocketROI(t *testing.T) {
 	roi := ROI{Theta: 90, R0: 0.5, R1: 2, W: 1}
 	view := newScanView(roi)

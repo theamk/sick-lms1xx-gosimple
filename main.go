@@ -40,7 +40,7 @@ func run() error {
 	if *count == 0 {
 		return nil
 	}
-	roi, err := loadROI(*roiFile)
+	settings, err := loadROISettings(*roiFile)
 	if err != nil {
 		return err
 	}
@@ -69,7 +69,8 @@ func run() error {
 	}
 	defer source.Close()
 
-	view := newScanView(roi)
+	view := newScanView(settings.ROI)
+	view.offset = settings.Offset
 	view.roiPath = *roiFile
 	listener, err := net.Listen("tcp", net.JoinHostPort("", strconv.Itoa(*port)))
 	if err != nil {
@@ -123,7 +124,7 @@ func streamScans(source scanSource, view *scanView, count int, printScans bool, 
 			return err
 		}
 		message := view.publish(data)
-		sender.send(message.ObjDir)
+		sender.send(message.ObjDir, message.Offset)
 		framesUntilInfo--
 		if framesUntilInfo == 0 {
 			if err := writeAppInfo(appInfo, message, nil, sender.failed()); err != nil {

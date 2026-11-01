@@ -40,13 +40,14 @@ func (sender *objdirSender) failed() bool {
 	return sender != nil && sender.status != "" && sender.status != "ok"
 }
 
-func (sender *objdirSender) send(direction *float64) {
+func (sender *objdirSender) send(direction *float64, offset float64) {
 	if sender == nil {
 		return
 	}
 	message := struct {
 		ObjDir *float64 `json:"objdir"`
-	}{ObjDir: direction}
+		Offset float64  `json:"offset"`
+	}{ObjDir: direction, Offset: offset}
 	data, err := json.Marshal(message)
 	if err == nil {
 		err = syscall.Sendto(sender.fd, append(data, '\n'), syscall.MSG_DONTWAIT, &sender.address)

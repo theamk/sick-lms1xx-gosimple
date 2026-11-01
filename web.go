@@ -21,13 +21,15 @@ type scanMessage struct {
 	ROIIndices []int
 	ObjDir     *float64 `json:"objdir"`
 	ObjDirMode string   `json:"objdir_mode"`
+	Offset     float64  `json:"offset"`
 }
 
-func makeScanMessage(scan *ScanData, roi ROI, mode string) *scanMessage {
+func makeScanMessage(scan *ScanData, roi ROI, mode string, offset float64) *scanMessage {
 	indices := roi.indices(scan.DIST1)
 	return &scanMessage{
 		ScanData: scan, ROI: roi, ROIIndices: indices,
 		ObjDir: roi.directionForMode(mode, scan.DIST1, indices), ObjDirMode: mode,
+		Offset: offset,
 	}
 }
 
@@ -41,6 +43,7 @@ type scanView struct {
 	roi        ROI
 	roiPath    string
 	objdirMode string
+	offset     float64
 	latest     *scanMessage
 	version    uint64
 	changed    chan struct{}
@@ -53,13 +56,13 @@ func newScanView(roi ROI) *scanView {
 func (view *scanView) saveROI() error {
 	view.mu.Lock()
 	defer view.mu.Unlock()
-	return saveROI(view.roiPath, view.roi)
+	return saveROISettings(view.roiPath, roiSettings{ROI: view.roi, Offset: view.offset})
 }
 
 func (view *scanView) publish(scan *ScanData) *scanMessage {
 	view.mu.Lock()
 	defer view.mu.Unlock()
-	view.latest = makeScanMessage(scan, view.roi, view.objdirMode)
+	view.latest = makeScanMessage(scan, view.roi, view.objdirMode, view.offset)
 	view.version++
 	close(view.changed)
 	view.changed = make(chan struct{})
@@ -70,6 +73,7 @@ func (view *scanView) adjustROI(command string) bool {
 	view.mu.Lock()
 	defer view.mu.Unlock()
 	roi := view.roi
+	offset := view.offset
 	shiftDistance := func(value, step float64) float64 {
 		return math.Round((value+step)*1e9) / 1e9
 	}
@@ -90,6 +94,10 @@ func (view *scanView) adjustROI(command string) bool {
 		roi.W = shiftDistance(roi.W, 0.05)
 	case "w-":
 		roi.W = shiftDistance(roi.W, -0.05)
+	case "offset+":
+		offset++
+	case "offset-":
+		offset--
 	default:
 		return false
 	}
@@ -97,9 +105,10 @@ func (view *scanView) adjustROI(command string) bool {
 		return true
 	}
 	view.roi = roi
+	view.offset = offset
 	if view.latest != nil {
 		scan := view.latest.ScanData
-		view.latest = makeScanMessage(scan, roi, view.objdirMode)
+		view.latest = makeScanMessage(scan, roi, view.objdirMode, view.offset)
 		view.version++
 		close(view.changed)
 		view.changed = make(chan struct{})
@@ -118,7 +127,7 @@ func (view *scanView) setObjdirMode(mode string) bool {
 	}
 	view.objdirMode = mode
 	if view.latest != nil {
-		view.latest = makeScanMessage(view.latest.ScanData, view.roi, mode)
+		view.latest = makeScanMessage(view.latest.ScanData, view.roi, mode, view.offset)
 		view.version++
 		close(view.changed)
 		view.changed = make(chan struct{})

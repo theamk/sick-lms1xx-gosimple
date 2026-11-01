@@ -166,6 +166,65 @@ func TestServoTimeout(t *testing.T) {
 	}
 }
 
+func TestServoCalibration(t *testing.T) {
+	config := testServoConfig()
+	config.angleScale = 2
+	controller := servoController{config: config, offset: -5}
+	now := time.Now()
+	target := 10.0
+	controller.receive(&target, now)
+	if got := controller.step(now, updatePeriod); got != 15 {
+		t.Fatalf("scaled target plus offset = %v, want 15", got)
+	}
+	controller.receive(nil, now)
+	for index := 0; index < 100; index++ {
+		now = now.Add(updatePeriod)
+		controller.step(now, updatePeriod)
+	}
+	if controller.angle != -5 {
+		t.Fatalf("null did not return to calibrated center: %v", controller.angle)
+	}
+	if first, second := controller.leds(now); first || second {
+		t.Fatal("LEDs did not stop centering at calibrated center")
+	}
+	controller.offset = 5
+	controller.step(now, time.Second)
+	if controller.angle != 5 {
+		t.Fatal("offset change with null target did not move calibrated center")
+	}
+	target = 90
+	controller.receive(&target, now)
+	if got := controller.step(now, updatePeriod); got != 90 {
+		t.Fatalf("calibrated target was not clamped: %v", got)
+	}
+	controller.step(now.Add(2*time.Second), 10*time.Second)
+	if controller.angle != 5 {
+		t.Fatal("timeout did not return to calibrated center")
+	}
+}
+
+func TestParseServoCalibration(t *testing.T) {
+	for _, test := range []struct {
+		data   string
+		none   bool
+		offset float64
+	}{
+		{`{"objdir":null,"offset":-3.5}`, true, -3.5},
+		{`{"objdir":10,"offset":5}`, false, 5},
+		{`{"objdir":null}`, true, 0},
+	} {
+		angle, offset, err := parseServoMessage([]byte(test.data))
+		if err != nil || (angle == nil) != test.none || offset != test.offset {
+			t.Fatalf("unexpected calibration parse: %v, %v, %v", angle, offset, err)
+		}
+	}
+	for _, invalid := range []string{`{"objdir":null,"offset":"bad"}`, `{"objdir":null,"offset":null}`, `{"objdir":null,"offset":1e999}`} {
+		if _, _, err := parseServoMessage([]byte(invalid)); err == nil {
+			t.Errorf("accepted invalid offset: %s", invalid)
+		}
+	}
+}
+
 func TestServoLEDs(t *testing.T) {
 	controller := servoController{config: testServoConfig()}
 	now := time.Now()

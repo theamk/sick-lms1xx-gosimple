@@ -17,38 +17,53 @@ type ROI struct {
 	W     float64 `json:"w"`
 }
 
+type roiSettings struct {
+	ROI
+	Offset float64 `json:"offset"`
+}
+
 func loadROI(path string) (ROI, error) {
+	settings, err := loadROISettings(path)
+	return settings.ROI, err
+}
+
+func loadROISettings(path string) (roiSettings, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return ROI{}, fmt.Errorf("open ROI configuration: %w", err)
+		return roiSettings{}, fmt.Errorf("open ROI configuration: %w", err)
 	}
 	defer file.Close()
 	var config struct {
-		Theta *float64 `json:"theta"`
-		R0    *float64 `json:"r0"`
-		R1    *float64 `json:"r1"`
-		W     *float64 `json:"w"`
+		Theta  *float64 `json:"theta"`
+		R0     *float64 `json:"r0"`
+		R1     *float64 `json:"r1"`
+		W      *float64 `json:"w"`
+		Offset float64  `json:"offset"`
 	}
 	decoder := json.NewDecoder(file)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&config); err != nil {
-		return ROI{}, fmt.Errorf("decode ROI configuration: %w", err)
+		return roiSettings{}, fmt.Errorf("decode ROI configuration: %w", err)
 	}
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		return ROI{}, fmt.Errorf("ROI configuration must contain exactly one JSON object")
+		return roiSettings{}, fmt.Errorf("ROI configuration must contain exactly one JSON object")
 	}
 	if config.Theta == nil || config.R0 == nil || config.R1 == nil || config.W == nil {
-		return ROI{}, fmt.Errorf("ROI configuration requires theta (degrees), r0, r1, and w (metres)")
+		return roiSettings{}, fmt.Errorf("ROI configuration requires theta (degrees), r0, r1, and w (metres)")
 	}
 	roi := ROI{Theta: *config.Theta, R0: *config.R0, R1: *config.R1, W: *config.W}
 	if roi.R0 < 0 || roi.R1 <= roi.R0 || roi.W <= 0 {
-		return ROI{}, fmt.Errorf("ROI requires 0 <= r0 < r1 and w > 0")
+		return roiSettings{}, fmt.Errorf("ROI requires 0 <= r0 < r1 and w > 0")
 	}
-	return roi, nil
+	return roiSettings{ROI: roi, Offset: config.Offset}, nil
 }
 
 func saveROI(path string, roi ROI) error {
-	data, err := json.MarshalIndent(roi, "", "  ")
+	return saveROISettings(path, roiSettings{ROI: roi})
+}
+
+func saveROISettings(path string, settings roiSettings) error {
+	data, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode ROI configuration: %w", err)
 	}

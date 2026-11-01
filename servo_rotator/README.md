@@ -4,6 +4,13 @@ Receives newline-terminated `{"objdir": angle}` JSON on the Linux abstract Unix
 datagram socket `@/lms1xx/objdir`. The name matches the LiDAR application's
 default. Run only one receiver for this name.
 
+Messages may include a calibration offset in degrees:
+`{"objdir": 15, "offset": -3}`. The main app forwards offset unchanged and saves
+it alongside its ROI settings. The servo target is `objdir * scale-angle + offset`,
+clamped to the configured range. On null or timeout it drifts toward `offset`
+instead of zero. Old messages without offset use zero. LEDs stop indicating
+centering once this calibrated center is reached.
+
 The servo signal is **physical pin 12 / BCM GPIO18**, controlled with
 `github.com/stianeikeland/go-rpio/v4` hardware PWM at 50 Hz. Hardware mode
 requires root and a BCM2835/2836/2837/2711-based Raspberry Pi (not Pi 5/RP1).
