@@ -112,6 +112,7 @@ func streamScans(source scanSource, view *scanView, count int, printScans bool, 
 		return err
 	}
 	defer sender.Close()
+	objects := objectLogger{logger: log.Default()}
 	framesUntilInfo := 10
 	for remaining := count; remaining != 0; {
 		data, err := source.readScanData()
@@ -124,6 +125,7 @@ func streamScans(source scanSource, view *scanView, count int, printScans bool, 
 			return err
 		}
 		message := view.publish(data)
+		objects.observe(message.ObjDir, time.Now())
 		sender.send(message.ObjDir, message.Offset)
 		framesUntilInfo--
 		if framesUntilInfo == 0 {
