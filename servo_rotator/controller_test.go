@@ -58,6 +58,31 @@ func TestServoPulse(t *testing.T) {
 	}
 }
 
+func TestExtendedServoPulseRange(t *testing.T) {
+	previous := testServoConfig()
+	previous.maxAngle = 45
+	extended := previous
+	extended.minPulse = 500
+	extended.maxPulse = 2500
+	extended.maxAngle = 90
+	if err := extended.validate(); err != nil {
+		t.Fatal(err)
+	}
+	for angle := -45.0; angle <= 45; angle++ {
+		if got, want := extended.pulse(angle), previous.pulse(angle); got != want {
+			t.Fatalf("pulse ratio changed at %v degrees: got %d, previously %d", angle, got, want)
+		}
+	}
+	for _, test := range []struct {
+		angle float64
+		pulse uint32
+	}{{-120, 500}, {-90, 500}, {-45, 1000}, {0, 1500}, {45, 2000}, {90, 2500}, {120, 2500}} {
+		if got := extended.pulse(test.angle); got != test.pulse {
+			t.Errorf("extended pulse(%v) = %d, want %d", test.angle, got, test.pulse)
+		}
+	}
+}
+
 func TestParseTestAngle(t *testing.T) {
 	if angle, err := parseTestAngle(""); err != nil || angle != nil {
 		t.Fatalf("empty test angle = %v, %v; want unset", angle, err)

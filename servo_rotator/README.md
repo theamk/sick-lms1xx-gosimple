@@ -17,7 +17,9 @@ requires root and a BCM2835/2836/2837/2711-based Raspberry Pi (not Pi 5/RP1).
 Disable conflicting audio/PWM overlays or other programs using this PWM channel.
 
 Zero degrees is the servo's center. Defaults map -90, 0, and +90 degrees to
-1000, 1500, and 2000 microseconds. Out-of-range angles are clamped. Check the
+500, 1500, and 2500 microseconds. This extends the previous 1000-2000 microsecond
+range over +/-45 degrees while preserving the same microseconds-per-degree ratio.
+Out-of-range angles are clamped. Check the
 servo's pulse limits and use `-min-pulse-us`, `-center-pulse-us`,
 `-max-pulse-us`, and `-max-angle` to calibrate before attaching a load.
 Use `-scale-angle` to multiply incoming `objdir` and `-test-set-angle` values
